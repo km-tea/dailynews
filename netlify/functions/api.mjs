@@ -17,11 +17,19 @@ export default async (req) => {
         AND ((issues.status='generating' AND issues.updated_at < now() - interval '10 minutes')
           OR (issues.status='failed' AND issues.updated_at < now() - interval '3 minutes'))
       RETURNING date`;
-    if (c.length) await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': process.env.ADMIN_PASSWORD }, body: JSON.stringify({ date: t, force: true }) });
+    if (c.length) {
+      const tr = await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': process.env.ADMIN_PASSWORD || '' }, body: JSON.stringify({ date: t, force: true }) }).catch(e => ({ ok: false, status: e.message }));
+      if (!tr.ok) await sql`UPDATE issues SET status='failed', data=data || jsonb_build_object('error', ${'생성 함수를 시작하지 못했어요(' + tr.status + ')'}) WHERE date=${t}`;
+    }
     const st = await sql`SELECT status, data->>'attempts' AS n FROM issues WHERE date=${t}`;
     const gaveUp = Number(st[0]?.n || 0) >= 3 && st[0]?.status !== 'generating';
     const prev = await sql`SELECT date,data FROM issues WHERE status='published' ORDER BY date DESC LIMIT 1`;
     return json({ pending: true, status: st[0]?.status, gaveUp, prev: prev[0] || null }, 202);
+  }
+  if (p === 'health') {
+    const e = process.env, t = kst();
+    const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, updated_at FROM issues WHERE date=${t}`;
+    return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'IMAGE_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
   }
   if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' ORDER BY date DESC LIMIT 60`);
   const key = req.headers.get('x-key');
