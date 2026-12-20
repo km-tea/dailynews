@@ -4,18 +4,19 @@ export default async (req) => {
   const u = new URL(req.url), p = u.pathname.replace(/^\/api\/?/, ''), date = u.searchParams.get('date');
   if (p === 'issue') {
     if (date) {
-      const r = await sql`SELECT date,data FROM issues WHERE date=${date} AND status='published'`;
+      const r = await sql`SELECT date,data FROM issues WHERE date=${date} AND status='published' AND jsonb_typeof(data->'articles') IS NOT NULL`;
       return r[0] ? json(r[0]) : json({ error: '그날의 신문이 없어요' }, 404);
     }
     const t = kst();
-    const today = await sql`SELECT date,data FROM issues WHERE date=${t} AND status='published'`;
+    const today = await sql`SELECT date,data FROM issues WHERE date=${t} AND status='published' AND jsonb_typeof(data->'articles') IS NOT NULL`;
     if (today[0]) return json(today[0]);
     const c = await sql`INSERT INTO issues(date,status,data) VALUES(${t},'generating','{"attempts":1}'::jsonb)
       ON CONFLICT(date) DO UPDATE SET status='generating', updated_at=now(),
         data=jsonb_build_object('attempts', COALESCE((issues.data->>'attempts')::int,0)+1)
       WHERE COALESCE((issues.data->>'attempts')::int,0) < 3
         AND ((issues.status='generating' AND issues.updated_at < now() - interval '10 minutes')
-          OR (issues.status='failed' AND issues.updated_at < now() - interval '3 minutes'))
+          OR (issues.status='failed' AND issues.updated_at < now() - interval '3 minutes')
+          OR (issues.status='published' AND jsonb_typeof(issues.data->'articles') IS NULL))
       RETURNING date`;
     if (c.length) {
       const tr = await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': process.env.ADMIN_PASSWORD || '' }, body: JSON.stringify({ date: t, force: true }) }).catch(e => ({ ok: false, status: e.message }));
@@ -23,7 +24,7 @@ export default async (req) => {
     }
     const st = await sql`SELECT status, data->>'attempts' AS n FROM issues WHERE date=${t}`;
     const gaveUp = Number(st[0]?.n || 0) >= 3 && st[0]?.status !== 'generating';
-    const prev = await sql`SELECT date,data FROM issues WHERE status='published' ORDER BY date DESC LIMIT 1`;
+    const prev = await sql`SELECT date,data FROM issues WHERE status='published' AND jsonb_typeof(data->'articles') IS NOT NULL ORDER BY date DESC LIMIT 1`;
     return json({ pending: true, status: st[0]?.status, gaveUp, prev: prev[0] || null }, 202);
   }
   if (p === 'health') {
@@ -31,7 +32,7 @@ export default async (req) => {
     const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, data->>'stage' AS stage, updated_at FROM issues WHERE date=${t}`;
     return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'IMAGE_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
   }
-  if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' ORDER BY date DESC LIMIT 60`);
+  if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' AND jsonb_typeof(data->'articles') IS NOT NULL ORDER BY date DESC LIMIT 60`);
   const key = req.headers.get('x-key');
   if (!process.env.ADMIN_PASSWORD || key !== process.env.ADMIN_PASSWORD) return json({ error: '비밀번호가 달라요' }, 401);
   const b = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
@@ -40,7 +41,10 @@ export default async (req) => {
     return r[0] ? json(r[0]) : json({ error: '초안이 없어요. 초안 만들기를 눌러 주세요' }, 404);
   }
   if (p === 'admin/save') { await sql`UPDATE issues SET data=${JSON.stringify(b.data)}::jsonb, updated_at=now() WHERE date=${b.date}`; return json({ ok: 1 }); }
-  if (p === 'admin/publish') { await sql`UPDATE issues SET status=${b.unpublish ? 'draft' : 'published'} WHERE date=${b.date}`; return json({ ok: 1 }); }
+  if (p === 'admin/publish') {
+    if (!b.unpublish) { const x = await sql`SELECT 1 FROM issues WHERE date=${b.date} AND jsonb_typeof(data->'articles') IS NOT NULL`; if (!x[0]) return json({ error: '신문 내용이 아직 없어서 공개할 수 없어요' }, 400); }
+    await sql`UPDATE issues SET status=${b.unpublish ? 'draft' : 'published'} WHERE date=${b.date}`; return json({ ok: 1 });
+  }
   if (p === 'admin/generate') {
     await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': key }, body: JSON.stringify({ date: b.date || kst(), force: true }) });
     return json({ ok: 1, msg: '만드는 중이에요. 2~3분 뒤 새로고침하세요' });
