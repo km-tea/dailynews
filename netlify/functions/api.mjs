@@ -30,7 +30,7 @@ export default async (req) => {
   if (p === 'health') {
     const e = process.env, t = kst();
     const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, data->>'stage' AS stage, updated_at FROM issues WHERE date=${t}`;
-    return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'IMAGE_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
+    return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
   }
   if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' AND jsonb_typeof(data->'articles') IS NOT NULL ORDER BY date DESC LIMIT 1000`);
   const key = req.headers.get('x-key');
@@ -55,15 +55,9 @@ export default async (req) => {
       } catch (e) { return '실패: ' + e.message; }
     };
     const m = process.env.TEXT_MODEL;
-    let imgModels;
-    try {
-      const L = await fetch(G.replace(/models\/$/, 'models') + '?pageSize=200', { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY }, signal: AbortSignal.timeout(30000) }).then(r => r.json());
-      const names = (L.models || []).map(x => x.name.replace('models/', '')).filter(n => /image/i.test(n));
-      imgModels = { IMAGE_MODEL는_목록에_있나: names.includes(process.env.IMAGE_MODEL) ? '예' : '아니오(이 ID는 쓸 수 없어요)', 이_키로_쓸_수_있는_이미지_모델: names };
-    } catch (e) { imgModels = '목록 조회 실패: ' + e.message; }
     const rss = {};
     for (const [sec, us] of Object.entries(parseFeeds())) for (const f of us) rss[sec + ' ' + f] = await loadFeed(f).then(a => `성공(${a.length}건, 최신: ${a[0]?.title?.slice(0, 30) || '-'})`).catch(e => '실패: ' + e.message);
-    return json({ TEXT_MODEL: m, 글만: await t(m, {}), IMAGE_MODEL: process.env.IMAGE_MODEL, 이미지모델확인: imgModels, RSS: rss });
+    return json({ TEXT_MODEL: m, 글만: await t(m, {}), RSS: rss });
   }
   if (p === 'admin/generate') {
     const gd = b.date || kst();

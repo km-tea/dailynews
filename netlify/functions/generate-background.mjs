@@ -14,23 +14,15 @@ async function og(url) {
     return { url: r.url, img: img && new URL(img, r.url).href, site: m('og:site_name'), author: m('author') || m('article:author') || m('dable:author'), desc: (m('og:description') || m('description') || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'") };
   } catch { return {}; }
 }
-const SL = ['과학', '문화', '사회', '경제', '스포츠', '국제'];
+// 신문 배치: 1쪽 과학·경제 / 2쪽 스포츠·문화 / 3쪽 국제·사회
+const SL = ['과학', '경제', '스포츠', '문화', '국제', '사회'];
 const BAD = /사망|숨져|숨진|살해|살인|총격|테러|폭격|참사|성폭|성추행|학대|마약|자살|시신|폭행|흉기|도박|음주운전|전사|공습/; // 어린이 신문에 맞지 않는 제목은 건너뜁니다
-// 네컷 그림: IMAGE_MODEL을 먼저, 실패하면 알려진 이미지 모델로 차례로 시도하고, 실패 이유를 남깁니다.
-async function draw(idiom) {
-  const ip = `따뜻한 수채화풍 4컷 만화. 2x2 네 칸. 글자, 말풍선, 숫자, 간판 글씨는 절대 넣지 않음. 사자성어 '${idiom.word}'의 이야기: ` +
-    idiom.scenes.map((s, i) => `${i + 1}컷 ${s}`).join(' / ');
-  const errs = [];
-  for (const m of [...new Set([process.env.IMAGE_MODEL, 'gemini-2.5-flash-image', 'gemini-3-pro-image-preview'].filter(Boolean))]) {
-    try {
-      const j = await call(m, { contents: [{ parts: [{ text: ip }] }], generationConfig: { responseModalities: ['IMAGE', 'TEXT'] } });
-      const p = (j.candidates?.[0]?.content?.parts || []).find(x => x.inlineData);
-      if (p) return { img: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}` };
-      errs.push(m + ': 그림 없이 글만 돌려줬어요');
-    } catch (e) { errs.push(m + ': ' + String(e.message).slice(0, 140)); }
-  }
-  return { err: errs.join(' | ') };
-}
+const DAY = 864e5;
+const norm = u => String(u || '').replace(/[?#].*$/, '').replace(/\/$/, '');
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const tok = t => new Set(String(t).match(/[가-힣A-Za-z0-9]{2,}/g) || []);
+const similar = (a, b) => { const A = tok(a), B = tok(b); let n = 0; for (const w of A) if (B.has(w)) n++; return n >= 2 && n / Math.min(A.size, B.size) >= 0.4; };
+const nz = s => String(s || '').replace(/[\s·:,.!?'"「」『』()\-]/g, '');
 export default async (req) => {
   const body = await req.json().catch(() => ({}));
   const date = body.date || kst();
@@ -41,7 +33,7 @@ export default async (req) => {
     return;
   }
   const stage = s => sql`UPDATE issues SET data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('stage', ${s}::text), updated_at=now() WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
-  let parts = null, hadPrev = false; // 부분 재생성: 'a0'~'a3'(기사 1~4), 'idiom', 'book', 'quiz'
+  let parts = null, hadPrev = false; // 부분 재생성: 'a0'~'a5'(기사), 'idiom', 'book', 'quiz', 'extra'
   try {
   await init();
   const old = await sql`SELECT status, data FROM issues WHERE date=${date}`;
@@ -55,21 +47,35 @@ export default async (req) => {
 
   const recent = await sql`SELECT data FROM issues WHERE date >= to_char(${date}::date - 30, 'YYYY-MM-DD') AND jsonb_typeof(data->'articles') IS NOT NULL`;
   const seen = new Set(recent.flatMap(r => r.data.articles.map(a => a?.link || a?.url)));
-  const usedIdioms = [...new Set(recent.map(r => r.data.idiom?.word).filter(Boolean))].join(', ');
+  const usedIdioms = [...new Set(recent.flatMap(r => [...(r.data.idioms || []), r.data.idiom].map(x => x?.word)).filter(Boolean))].join(', ');
   const usedBooks = [...new Set(recent.map(r => r.data.book?.title).filter(Boolean))].join(', ');
 
-  // ---- 기사 후보 고르기 (RSS) ----
+  // ---- 기사 후보 고르기 (RSS): 어제 나온 기사 중 '핵심' 기사 ----
+  // RSS에는 조회수가 없어서, ①신문사 '많이 본 뉴스' RSS(인기=)에 든 기사, ②여러 신문이 함께 다룬 소식을 높게 칩니다.
   const items = {};
   if (slots.length) {
     const feeds = parseFeeds();
-    if (!Object.values(feeds).some(v => v.length)) throw new Error('RSS_FEEDS가 비어 있어요. Netlify 환경변수 RSS_FEEDS를 입력하세요');
+    if (!Object.entries(feeds).some(([k, v]) => k !== '인기' && v.length)) throw new Error('RSS_FEEDS가 비어 있어요. Netlify 환경변수 RSS_FEEDS를 입력하세요');
+    const d0 = Date.parse(date + 'T00:00:00+09:00'); // 오늘 0시(KST). 어제 = [d0-1일, d0)
+    const pop = new Set((await Promise.all(feeds.인기.map(u => loadFeed(u).catch(() => [])))).flat().map(i => norm(i.link)));
     const cache = {};
-    const pool = sec => cache[sec] ||= Promise.all(feeds[sec].map(u => loadFeed(u).catch(e => (console.error(e.message), [])))).then(r => r.flat());
+    const pool = sec => cache[sec] ||= Promise.all(feeds[sec].map(u => loadFeed(u).catch(e => (console.error(e.message), [])))).then(r => r.flat().map(i => ({ ...i, host: host(i.link) })));
     const pick = async sec => {
-      const fresh = (await pool(sec)).filter(i => !seen.has(i.link) && !BAD.test(i.title)).sort((x, y) => y.time - x.time);
-      const day = fresh.filter(i => Date.now() - i.time < 3 * 864e5);
-      const c = (day.length ? day : fresh).slice(0, 3); // 상위 3개 중 무작위 → 여러 사이트가 섞이도록
-      return c[Math.floor(Math.random() * c.length)];
+      const all = await pool(sec);
+      const ok = all.filter(i => !seen.has(i.link) && !BAD.test(i.title));
+      let c = ok.filter(i => i.time >= d0 - DAY && i.time < d0);          // 1순위: 어제 기사
+      if (!c.length) c = ok.filter(i => i.time >= d0 - 2 * DAY);          // 2순위: 최근 이틀
+      if (!c.length) c = ok;
+      if (!c.length) return null;
+      const score = i => {
+        const popular = pop.has(norm(i.link));
+        const others = new Set(all.filter(o => o.host !== i.host && Math.abs(o.time - i.time) < 2 * DAY && similar(i.title, o.title)).map(o => o.host)).size;
+        return { v: (popular ? 5 : 0) + others * 2, hot: popular ? '🔥 많이 본 뉴스' : others ? '📰 여러 신문이 함께 다룬 소식' : '' };
+      };
+      const sc = c.map(i => ({ i, ...score(i) })).sort((x, y) => y.v - x.v || y.i.time - x.i.time);
+      const top = sc.filter(x => x.v === sc[0].v).slice(0, 3); // 점수가 같으면 최신순 상위 3개 중 무작위 → 여러 사이트가 섞이도록
+      const w = top[Math.floor(Math.random() * top.length)];
+      return { ...w.i, hot: w.hot };
     };
     const alt = { 과학: '문화', 문화: '과학', 사회: '경제', 경제: '사회', 국제: '사회' };
     const usable = async (sec, label) => {
@@ -83,21 +89,29 @@ export default async (req) => {
       return null;
     };
     for (const i of slots) {
-      const sec = SL[i];
+      const a0 = prev?.articles?.[i];
+      const sec = a0?.want || (SL.includes(a0?.section) ? a0.section : SL[i]); // 바꾸는 칸은 원래 섹션을 이어 받아요
       items[i] = await usable(sec, sec) || (alt[sec] && await usable(alt[sec], alt[sec])) || await usable('어린이', sec);
       if (!items[i]) throw new Error(`${sec} 기사로 쓸 새 RSS 기사를 찾지 못했어요. RSS_FEEDS 주소를 확인하세요`);
+      items[i].want = sec;
     }
   }
 
   // ---- 프롬프트: 필요한 부분만 요청 ----
   const spec = [], rules = [];
+  const titles = [0, 1, 2, 3, 4, 5].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
   if (slots.length) {
     spec.push('"articles":[{"section","title","url","body":[],"concept","think","vocab":[]}]');
-    rules.push(`articles는 아래 [번호] 기사 ${slots.length}개를 같은 순서로 다시 쓴 ${slots.length}개 항목입니다(section은 표시된 섹션). 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3~4개, 쉬운 말), concept(개념 설명, 일반 배경지식 허용), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요.`);
+    rules.push(`articles는 아래 [번호] 기사 ${slots.length}개를 같은 순서로 다시 쓴 ${slots.length}개 항목입니다(section은 표시된 섹션). 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 스포츠는 경기 결과와 선수의 노력·기록 중심으로, 국제는 다른 나라의 생활·문화·환경·과학·교류 소식 중심으로 쉽게 쓰세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3~4개, 쉬운 말), concept(개념 설명), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요.`);
   }
-  if (want('idiom')) { spec.push('"idiom":{}'); rules.push(`idiom은 초등 필수 사자성어 1개: word, hanja, meaning, scenes(글자 없는 그림 장면 4개), lines(따뜻한 짧은 대사 4개). 최근 쓴 것은 피하세요: ${[usedIdioms, prev?.idiom?.word].filter(Boolean).join(', ') || '없음'}.`); }
-  if (want('book')) { spec.push('"book":{}'); rules.push(`book은 초등 추천 도서 1권: title, author, intro(3문장). 실제 존재하는 책만. 최근 쓴 책은 피하세요: ${[usedBooks, prev?.book?.title].filter(Boolean).join(', ') || '없음'}.`); }
-  const titles = [0, 1, 2, 3, 4, 5].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
+  if (want('idiom')) {
+    spec.push('"idioms":[{"word","hanja","meaning"},{"word","hanja","meaning"}]');
+    rules.push(`idioms는 초등학교 6학년이 알아 두면 좋은 사자성어 2개(서로 다른 것). 각각 word(한글), hanja(한자), meaning(초등학생이 이해할 쉬운 뜻 한 문장). 최근 쓴 것은 피하세요: ${[usedIdioms, ...(prev?.idioms || [prev?.idiom]).map(x => x?.word)].filter(Boolean).join(', ') || '없음'}.`);
+  }
+  if (want('book')) {
+    spec.push('"book":{}');
+    rules.push(`book은 초등학교 5~6학년(만 11~12세)이 읽기에 권장되는 도서 1권(학교도서관·교육청 추천도서나 널리 알려진 어린이·청소년 문학, 과학, 인물, 역사 책). title, author, intro(3문장). 실제로 출간된 책만, 확실하지 않으면 널리 알려진 대표작을 고르세요. 최근 쓴 책은 피하세요: ${[usedBooks, prev?.book?.title].filter(Boolean).join(', ') || '없음'}.`);
+  }
   if (want('extra')) {
     spec.push('"extra":{"english":{},"proverb":{},"mission":{},"debate":{}}');
     rules.push(`extra는 3쪽 코너입니다. english{phrase(초등학생이 쓸 쉬운 영어 표현 1개),ko(뜻),example(짧은 영어 예문),exampleKo(예문 뜻)}, proverb{text(초등 수준 속담 1개),meaning(뜻 풀이),example(어떤 때 쓰는지 한 문장)}, mission{text(오늘 하루 교실이나 집에서 실천할 쉽고 따뜻한 미션 1개)}, debate{q(친구와 이야기해 볼 질문 1개. 이번 신문 기사(${titles})와 관련 있으면 좋음)}. 사실이 불확실한 내용은 쓰지 마세요.` + (prev?.extra ? ` 이전과 다르게: ${prev.extra.english?.phrase} / ${prev.extra.proverb?.text}` : ''));
@@ -114,7 +128,8 @@ ${rules.join('\n')}
   if (!m) throw new Error('모델이 JSON을 돌려주지 않았어요: ' + t.slice(0, 200));
   const r = JSON.parse(m[0]);
   if (slots.length && (r.articles || []).length < slots.length) throw new Error('모델이 기사를 모자라게 돌려줬어요');
-  for (const k of ['idiom', 'book', 'quiz', 'extra']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
+  if (want('idiom') && !(Array.isArray(r.idioms) && r.idioms.length >= 2)) throw new Error('모델 응답에 사자성어 2개가 없어요');
+  for (const k of ['book', 'quiz', 'extra']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
   await stage('글 작성 완료');
 
   // ---- 합치기 ----
@@ -122,31 +137,26 @@ ${rules.join('\n')}
   for (const k of ['error', 'stage', 'redoError']) delete d[k];
   await Promise.all(slots.map(async (i, n) => {
     const a = r.articles[n], it = items[i];
-    a.url = it.link; a.section = it.sec;
+    a.url = it.link; a.section = it.sec; a.want = it.want; a.hot = it.hot || '';
     const o = await og(a.url);
-    a.img = o.img || it.img || null; a.site = o.site || new URL(a.url).hostname.replace(/^www\./, ''); a.link = o.url || a.url; a.reporter = cleanBy(it.by) || cleanBy(o.author) || ''; a.verified = true;
+    a.img = o.img || it.img || null; a.site = o.site || host(a.url); a.link = o.url || a.url; a.reporter = cleanBy(it.by) || cleanBy(o.author) || ''; a.verified = true;
     d.articles[i] = a;
   }));
   d.via = 'RSS';
   if (want('quiz')) d.quiz = r.quiz;
   if (want('extra')) d.extra = r.extra;
+  if (want('idiom')) { d.idioms = r.idioms.slice(0, 2).map(x => ({ word: x.word, hanja: x.hanja, meaning: x.meaning })); delete d.idiom; }
   if (want('book')) {
     d.book = r.book;
     if (process.env.KAKAO_REST_KEY) {
-      const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=1&query=' + encodeURIComponent(d.book.title),
+      const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=5&query=' + encodeURIComponent(d.book.title),
         { headers: { Authorization: 'KakaoAK ' + process.env.KAKAO_REST_KEY } }).then(r => r.json()).catch(() => ({}));
-      const b = k.documents?.[0];
+      const b = (k.documents || []).find(x => nz(x.title).includes(nz(d.book.title)) || nz(d.book.title).includes(nz(x.title)));
       if (b) Object.assign(d.book, { cover: b.thumbnail, link: b.url, title: b.title, author: (b.authors || []).join(', ') });
+      else d.book.unverified = true; // 검색에서 못 찾음 → 교사 확인 필요
     }
   }
   await stage('사진·표지 확인 완료');
-  if (want('idiom')) d.idiom = r.idiom;
-  if (want('idiom') || want('idimg')) {
-    if (!d.idiom?.scenes?.length) throw new Error('사자성어 장면 정보가 없어 그림을 그릴 수 없어요. 사자성어를 새로 만들어 주세요');
-    delete d.idiom.img; delete d.idiom.imgError;
-    const x = await draw(d.idiom);
-    if (x.img) d.idiom.img = x.img; else d.idiom.imgError = x.err;
-  }
   const st = parts ? old[0].status : (process.env.AUTO_PUBLISH === 'false' ? 'draft' : 'published');
   await sql`INSERT INTO issues(date,status,data) VALUES(${date},${st},${JSON.stringify(d)}::jsonb)
     ON CONFLICT(date) DO UPDATE SET status=${st}, data=EXCLUDED.data, updated_at=now()`;
