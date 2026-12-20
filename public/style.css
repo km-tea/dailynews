@@ -1,0 +1,17 @@
+:root{--bg:#f4efe4;--paper:#fffdf7;--ink:#222;--mut:#666;--red:#c0392b;--blue:#1f5f8b;--line:#d8cfba}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1b;--paper:#26241f;--ink:#eee;--mut:#aaa;--line:#4a463b}}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.65 "Noto Serif KR","Malgun Gothic",serif}
+.bar{display:flex;gap:8px;align-items:center;justify-content:center;padding:8px;flex-wrap:wrap}
+.bar button,.bar select,.bar input{font:inherit;padding:4px 10px}
+.page{width:210mm;max-width:100%;min-height:297mm;margin:10px auto;background:var(--paper);padding:10mm;box-sizing:border-box;display:flex;flex-direction:column;box-shadow:0 2px 8px #0003}
+header{border-bottom:3px double var(--ink);text-align:center;margin-bottom:8px}header h1{margin:0;font-size:30px;color:var(--red)}header p{margin:0;font-size:12px;color:var(--mut)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:1}
+@media(max-width:600px){.cols{grid-template-columns:1fr}.page{padding:14px}}
+article{border-top:2px solid var(--blue);padding-top:4px}.tag{font:700 11px sans-serif;color:#fff;background:var(--blue);padding:1px 7px;border-radius:9px}
+h2{margin:4px 0;font-size:17px}article p{margin:3px 0;font-size:12.5px;text-align:justify}
+figure{margin:4px 0}figure img{width:100%;height:auto;display:block}figcaption{font:11px sans-serif;color:var(--mut)}figure.none img{display:none}
+.think,.vocab{font-size:12px;padding:4px 7px;margin-top:4px;border-left:3px solid var(--blue)}.think{border-color:#e0a800}
+.box{border:2px solid var(--line);border-radius:6px;padding:6px 9px;margin-top:8px}.box h3{margin:0 0 4px;color:var(--red)}.box p{margin:2px 0;font-size:13px}
+.toon{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:start}.toon img{width:100%}.toon ol{margin:0;padding-left:18px;font-size:12.5px}
+.book{display:flex;gap:10px}.book img{width:80px;height:auto}.ans{font-size:10px;color:var(--mut)}
+@media print{@page{size:A4;margin:0}body{background:#fff}.bar{display:none}.page{margin:0;box-shadow:none;width:210mm;height:297mm;break-after:page}}

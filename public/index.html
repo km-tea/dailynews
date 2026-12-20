@@ -1,0 +1,8 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>신안초 어린이신문</title><link rel="stylesheet" href="style.css"></head><body>
+<div class="bar"><select id="sel"></select><button onclick="print()">🖨 A4 인쇄 / PDF 저장</button></div><div id="app">불러오는 중…</div>
+<script src="render.js"></script><script>
+const app=document.getElementById('app'),sel=document.getElementById('sel');
+async function load(d){const r=await fetch('/api/issue'+(d?'?date='+d:''));const j=await r.json();app.innerHTML=r.ok?render(j.data,j.date):'<p style="text-align:center">'+esc(j.error)+'</p>'}
+fetch('/api/list').then(r=>r.json()).then(l=>{sel.innerHTML=l.map(x=>`<option>${x.date}</option>`).join('')});
+sel.onchange=()=>load(sel.value);load();
+</script></body></html>
