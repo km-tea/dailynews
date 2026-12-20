@@ -46,7 +46,14 @@ export default async (req) => {
     await sql`UPDATE issues SET status=${b.unpublish ? 'draft' : 'published'} WHERE date=${b.date}`; return json({ ok: 1 });
   }
   if (p === 'admin/generate') {
-    await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': key }, body: JSON.stringify({ date: b.date || kst(), force: true }) });
+    const gd = b.date || kst();
+    await sql`INSERT INTO issues(date,status,data) VALUES(${gd},'generating','{"attempts":0}'::jsonb)
+      ON CONFLICT(date) DO UPDATE SET
+        status = CASE WHEN jsonb_typeof(issues.data->'articles') IS NULL THEN 'generating' ELSE issues.status END,
+        data = CASE WHEN jsonb_typeof(issues.data->'articles') IS NULL THEN '{"attempts":0}'::jsonb ELSE issues.data END,
+        updated_at = now()`;
+    const tr = await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': key }, body: JSON.stringify({ date: gd, force: true }) }).catch(e => ({ ok: false, status: e.message }));
+    if (!tr.ok) await sql`UPDATE issues SET status='failed', data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${'생성 함수를 시작하지 못했어요(' + tr.status + ')'}::text) WHERE date=${gd} AND status='generating'`;
     return json({ ok: 1, msg: '만드는 중이에요. 2~3분 뒤 새로고침하세요' });
   }
   return json({ error: 'not found' }, 404);
