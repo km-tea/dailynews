@@ -30,7 +30,7 @@ export default async (req) => {
   if (p === 'health') {
     const e = process.env, t = kst();
     const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, data->>'stage' AS stage, updated_at FROM issues WHERE date=${t}`;
-    return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
+    return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY', 'YES24_API_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
   }
   if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' AND jsonb_typeof(data->'articles') IS NOT NULL ORDER BY date DESC LIMIT 1000`);
   const key = req.headers.get('x-key');
@@ -55,9 +55,26 @@ export default async (req) => {
       } catch (e) { return '실패: ' + e.message; }
     };
     const m = process.env.TEXT_MODEL;
+    let yes24 = 'YES24_API_KEY 미설정(책은 AI가 고르며 중복 가능성이 더 높아요)';
+    if (process.env.YES24_API_KEY) {
+      const H = { headers: { 'x-api-key': process.env.YES24_API_KEY }, signal: AbortSignal.timeout(20000) };
+      yes24 = await (async () => {
+        let cid = process.env.YES24_CATEGORY_ID, name = '직접 지정';
+        if (!cid) {
+          const L = await fetch('https://apis.yes24.com/v1/category/list', H).then(r => r.json());
+          if (L.success === false) return '실패: ' + (L.errorCode || '') + ' ' + (L.message || '');
+          const hit = (L.data?.data || []).filter(c => /청소년/.test(c.categoryName) && /^국내도서/.test(c.categoryFullPath || '')).sort((x, y) => String(x.categoryFullPath).length - String(y.categoryFullPath).length)[0];
+          if (!hit) return '실패: 분류 목록에서 청소년 분야를 못 찾았어요(YES24_CATEGORY_ID를 넣어 주세요)';
+          cid = hit.categoryId; name = hit.categoryFullPath;
+        }
+        const B = await fetch(`https://apis.yes24.com/v1/category/bestseller?categoryId=${cid}&pageSize=5`, H).then(r => r.json());
+        const it = B.data?.items;
+        return it ? `성공(분야 ${name} [${cid}], 예: ${it.slice(0, 3).map(b => b.title.slice(0, 20)).join(' / ')})` : '실패: ' + (B.errorCode || '') + ' ' + (B.message || '응답에 책이 없어요');
+      })().catch(e => '실패: ' + e.message);
+    }
     const rss = {};
     for (const [sec, us] of Object.entries(parseFeeds())) for (const f of us) rss[sec + ' ' + f] = await loadFeed(f).then(a => `성공(${a.length}건, 최신: ${a[0]?.title?.slice(0, 30) || '-'})`).catch(e => '실패: ' + e.message);
-    return json({ TEXT_MODEL: m, 글만: await t(m, {}), RSS: rss });
+    return json({ TEXT_MODEL: m, 글만: await t(m, {}), 예스24: yes24, RSS: rss });
   }
   if (p === 'admin/generate') {
     const gd = b.date || kst();

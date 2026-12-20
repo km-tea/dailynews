@@ -31,6 +31,33 @@ async function askJson(prompt) {
   }
   throw new Error('모델이 올바른 JSON을 3번 모두 돌려주지 않았어요(' + last + '). 잠시 뒤 다시 시도해 주세요');
 }
+// 오늘의 책 후보: 예스24 Open API의 청소년 분야 베스트셀러 + 신상품 (YES24_API_KEY가 있을 때).
+// 분야 번호는 분류 목록에서 '청소년'을 자동으로 찾고, 직접 정하려면 YES24_CATEGORY_ID를 넣으세요.
+const Y24 = 'https://apis.yes24.com/v1/';
+const y24 = path => fetch(Y24 + path, { headers: { 'X-Api-Key': process.env.YES24_API_KEY }, signal: AbortSignal.timeout(20000) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok || j.success === false) throw new Error(`예스24 ${r.status} ${j.errorCode || ''} ${j.message || ''}`.trim()); return j.data; });
+async function y24Category() {
+  if (process.env.YES24_CATEGORY_ID) return process.env.YES24_CATEGORY_ID;
+  const L = (await y24('category/list')).data || [];
+  const hit = L.filter(c => /청소년/.test(c.categoryName) && /^국내도서/.test(c.categoryFullPath || '')).sort((x, y) => String(x.categoryFullPath).length - String(y.categoryFullPath).length)[0];
+  if (!hit) throw new Error('예스24 분류 목록에서 청소년 분야를 찾지 못했어요. YES24_CATEGORY_ID를 직접 넣어 주세요');
+  return hit.categoryId;
+}
+async function bookCandidates() {
+  if (!process.env.YES24_API_KEY) return null;
+  try {
+    const cid = await y24Category();
+    const map = kind => data => (data.items || [])
+      .map(b => ({ title: b.title, author: b.author, publisher: b.publisher, cover: b.cover, link: b.link, adult: b.adultYn === 'Y', description: b.contentDetail?.bookIntroduction || b.contentDetail?.bookSummary || '', kind }))
+      .filter(b => b.title && !b.adult && b.description.length > 20);
+    const [best, fresh] = await Promise.all([
+      y24(`category/bestseller?categoryId=${cid}&pageSize=50`).then(map('청소년 베스트셀러')).catch(e => (console.error(e.message), [])),
+      y24(`category/newproduct?categoryId=${cid}&sort=RegDate&pageSize=50`).then(map('청소년 신간')).catch(e => (console.error(e.message), []))
+    ]);
+    return { best, fresh };
+  } catch (e) { console.error('예스24 목록 실패:', e.message); return null; }
+}
+const cleanTitle = t => String(t).replace(/\s+-\s+.*$/, '').trim();
+const cleanAuthor = a => String(a || '').replace(/\s*\([^)]*\)/g, '').replace(/\s+(저|지음|글|그림)$/, '').replace(/\s+/g, ' ').trim();
 const SL = ['과학', '경제', '스포츠', '문화', '국제', '사회'];
 const BAD = /사망|숨져|숨진|살해|살인|총격|테러|폭격|참사|성폭|성추행|학대|마약|자살|시신|폭행|흉기|도박|음주운전|전사|공습/; // 어린이 신문에 맞지 않는 제목은 건너뜁니다
 const DAY = 864e5;
@@ -64,7 +91,10 @@ export default async (req) => {
   const recent = await sql`SELECT data FROM issues WHERE date >= to_char(${date}::date - 30, 'YYYY-MM-DD') AND jsonb_typeof(data->'articles') IS NOT NULL`;
   const seen = new Set(recent.flatMap(r => r.data.articles.map(a => a?.link || a?.url)));
   const usedIdioms = [...new Set(recent.flatMap(r => [...(r.data.idioms || []), r.data.idiom].map(x => x?.word)).filter(Boolean))].join(', ');
-  const usedBooks = [...new Set(recent.map(r => r.data.book?.title).filter(Boolean))].join(', ');
+  const bookRows = await sql`SELECT data->'book'->>'title' AS t FROM issues WHERE date >= to_char(${date}::date - 365, 'YYYY-MM-DD') AND data->'book' IS NOT NULL`;
+  const usedBookList = [...new Set(bookRows.map(r => r.t).filter(Boolean))];
+  const usedBooks = usedBookList.join(', ');
+  const usedKeys = new Set(usedBookList.map(nz));
 
   // ---- 기사 후보 고르기 (RSS): 어제 나온 기사 중 '핵심' 기사 ----
   // RSS에는 조회수가 없어서, ①신문사 '많이 본 뉴스' RSS(인기=)에 든 기사, ②여러 신문이 함께 다룬 소식을 높게 칩니다.
@@ -124,9 +154,22 @@ export default async (req) => {
     spec.push('"idioms":[{"word","hanja","meaning"},{"word","hanja","meaning"}]');
     rules.push(`idioms는 초등학교 6학년이 알아 두면 좋은 사자성어 2개(서로 다른 것). 각각 word(한글), hanja(한자), meaning(초등학생이 이해할 쉬운 뜻 한 문장). 최근 쓴 것은 피하세요: ${[usedIdioms, ...(prev?.idioms || [prev?.idiom]).map(x => x?.word)].filter(Boolean).join(', ') || '없음'}.`);
   }
+  let chosen = null; // 예스24 후보에서 고른 책
   if (want('book')) {
-    spec.push('"book":{}');
-    rules.push(`book은 초등학교 5~6학년(만 11~12세)이 읽기에 권장되는 도서 1권(학교도서관·교육청 추천도서나 널리 알려진 어린이·청소년 문학, 과학, 인물, 역사 책). title, author, intro(3문장). 실제로 출간된 책만, 확실하지 않으면 널리 알려진 대표작을 고르세요. 최근 쓴 책은 피하세요: ${[usedBooks, prev?.book?.title].filter(Boolean).join(', ') || '없음'}.`);
+    const cand = await bookCandidates();
+    if (cand) {
+      const fresh = l => l.filter(b => !usedKeys.has(nz(cleanTitle(b.title))) && !(prev?.book && nz(cleanTitle(b.title)) === nz(prev.book.title)));
+      const lists = [fresh(cand.best), fresh(cand.fresh)].filter(l => l.length);
+      if (lists.length) { const l = lists[Math.floor(Math.random() * lists.length)]; chosen = l[Math.floor(Math.random() * Math.min(l.length, 30))]; }
+    }
+    if (chosen) {
+      spec.push('"book":{"intro"}');
+      rules.push(`book.intro: 아래 [책] 정보를 바탕으로, 초등학교 6학년이 읽고 싶어지도록 3문장으로 소개하세요. 책 정보에 없는 줄거리나 사실은 지어내지 마세요.`);
+    } else {
+      spec.push('"book":{}');
+      const seeds = ['우정', '성장', '환경', '과학', '역사', '가족', '모험', '진로', '사회 문제', '상상력'];
+      rules.push(`book은 서점에서 인기 있는 청소년 베스트셀러 도서이거나 최근 2년 안에 나온 청소년 문학 신작 중에서, 초등학교 6학년이 읽어도 좋은 책 1권(title, author, intro 3문장). 이번에는 '${seeds[Math.floor(Math.random() * seeds.length)]}'과 관련된 책을 우선 고려하세요. 실제로 출간된 책만 쓰고 확실하지 않으면 다른 책을 고르세요. 아래 책은 이미 소개했으니 절대 반복하지 마세요: ${usedBooks || '없음'}.`);
+    }
   }
   if (want('extra')) {
     spec.push('"extra":{"english":{},"proverb":{},"mission":{},"debate":{}}');
@@ -136,13 +179,14 @@ export default async (req) => {
     spec.push('"quiz":{"nonsense":{},"vocab":{}}');
     rules.push(`quiz: nonsense{q,a} 1개(초등학생 넌센스 퀴즈), vocab{q,hint(초성),a} 1개. 어휘 퀴즈는 이번 신문 기사(${titles})에 나올 만한 쉬운 낱말로 내세요.` + (prev?.quiz ? ` 이전 퀴즈와 다르게: ${prev.quiz.nonsense?.q} / ${prev.quiz.vocab?.a}` : ''));
   }
-  const src = slots.map((s, n) => `[${n}] 섹션:${items[s].sec}\n제목: ${items[s].title}\n요약: ${items[s].summary}`).join('\n\n');
+  const src = slots.map((s, n) => `[${n}] 섹션:${items[s].sec}\n제목: ${items[s].title}\n요약: ${items[s].summary}`).concat(chosen ? [`[책] 제목: ${cleanTitle(chosen.title)}\n지은이: ${cleanAuthor(chosen.author)}\n출판사: ${chosen.publisher}\n분류: ${chosen.kind}\n설명: ${String(chosen.description).slice(0, 500)}`] : []).join('\n\n');
   const r = !spec.length ? {} : await askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.
 ${rules.join('\n')}
 설명 없이 JSON만 출력: {${spec.join(',')}}` + (src ? '\n\n' + src : ''));
   if (slots.length && (r.articles || []).length < slots.length) throw new Error('모델이 기사를 모자라게 돌려줬어요');
   if (want('idiom') && !(Array.isArray(r.idioms) && r.idioms.length >= 2)) throw new Error('모델 응답에 사자성어 2개가 없어요');
-  for (const k of ['book', 'quiz', 'extra']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
+  if (want('book') && !(r.book?.intro && (chosen || r.book.title))) throw new Error('모델 응답에 책 정보가 없어요');
+  for (const k of ['quiz', 'extra']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
   await stage('글 작성 완료');
 
   // ---- 합치기 ----
@@ -160,13 +204,18 @@ ${rules.join('\n')}
   if (want('extra')) d.extra = r.extra;
   if (want('idiom')) { d.idioms = r.idioms.slice(0, 2).map(x => ({ word: x.word, hanja: x.hanja, meaning: x.meaning })); delete d.idiom; }
   if (want('book')) {
-    d.book = r.book;
-    if (process.env.KAKAO_REST_KEY) {
-      const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=5&query=' + encodeURIComponent(d.book.title),
-        { headers: { Authorization: 'KakaoAK ' + process.env.KAKAO_REST_KEY } }).then(r => r.json()).catch(() => ({}));
-      const b = (k.documents || []).find(x => nz(x.title).includes(nz(d.book.title)) || nz(d.book.title).includes(nz(x.title)));
-      if (b) Object.assign(d.book, { cover: b.thumbnail, link: b.url, title: b.title, author: (b.authors || []).join(', ') });
-      else d.book.unverified = true; // 검색에서 못 찾음 → 교사 확인 필요
+    if (chosen) {
+      d.book = { title: cleanTitle(chosen.title), author: cleanAuthor(chosen.author), publisher: chosen.publisher, intro: r.book.intro, cover: chosen.cover, link: chosen.link, kind: chosen.kind, source: 'yes24' };
+    } else {
+      d.book = r.book;
+      if (usedKeys.has(nz(d.book.title))) d.book.repeated = true; // 이미 소개한 책
+      if (process.env.KAKAO_REST_KEY) {
+        const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=5&query=' + encodeURIComponent(d.book.title),
+          { headers: { Authorization: 'KakaoAK ' + process.env.KAKAO_REST_KEY } }).then(r => r.json()).catch(() => ({}));
+        const b = (k.documents || []).find(x => nz(x.title).includes(nz(d.book.title)) || nz(d.book.title).includes(nz(x.title)));
+        if (b) Object.assign(d.book, { cover: b.thumbnail, link: b.url, title: b.title, author: (b.authors || []).join(', ') });
+        else d.book.unverified = true; // 검색에서 못 찾음 → 교사 확인 필요
+      }
     }
   }
   await stage('사진·표지 확인 완료');

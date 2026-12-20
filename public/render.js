@@ -30,5 +30,5 @@ function render(d, date) {
 <div class="ans">정답: Q1 ${esc(q.nonsense.a)} · Q2 ${esc(q.vocab.a)}</div></div></section>
 <section class="page">${head(2)}<div class="cols">${art(a[2])}${art(a[3])}</div>
 ${idiomBoxes(d)}
-<div class="box"><h3>📚 오늘의 책</h3><div class="book">${b.cover ? `<img src="${esc(b.cover)}" alt="표지">` : ''}<div><b>${esc(b.title)}</b> · ${esc(b.author)}<p>${esc(b.intro)}</p>${b.link ? `<a href="${esc(b.link)}" target="_blank" rel="noopener">책 정보 보기</a>` : ''}</div></div></div></section>` + page3(a, d.extra, head);
+<div class="box"><h3>📚 오늘의 책</h3><div class="book">${b.cover ? `<img src="${esc(b.cover)}" alt="표지">` : ''}<div>${b.kind ? `<span class="tag">${esc(b.kind)}</span> ` : ''}<b>${esc(b.title)}</b> · ${esc(b.author)}${b.publisher ? ` · <small>${esc(b.publisher)}</small>` : ''}<p>${esc(b.intro)}</p>${b.link ? `<a href="${esc(b.link)}" target="_blank" rel="noopener">${b.source === 'yes24' ? '예스24에서 책 정보 보기' : '책 정보 보기'}</a>` : ''}${b.source === 'yes24' ? '<div class="by">도서 정보 제공: 예스24</div>' : ''}</div></div></div></section>` + page3(a, d.extra, head);
 }
