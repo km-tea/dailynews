@@ -1,22 +1,37 @@
 <!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>교사 화면</title><link rel="stylesheet" href="style.css"></head><body>
 <div class="bar"><a href="/">← 신문 보기</a></div>
-<div class="bar"><input id="pw" type="password" placeholder="교사 비밀번호"><input id="dt" type="date"><button onclick="ld()">불러오기</button><button onclick="gen()">초안 만들기</button><button onclick="tst()">모델 테스트</button><button onclick="sv()">수정 저장</button><button onclick="pub(0)">공개</button><button onclick="pub(1)">공개 취소</button></div>
-<p class="bar" id="st"></p><div id="redo" class="box" style="display:none;max-width:210mm;margin:8px auto"></div><div class="bar"><textarea id="ed" style="width:210mm;max-width:100%;height:220px;font:12px monospace"></textarea></div><div id="app"></div>
+<div class="bar"><input id="pw" type="password" placeholder="교사 비밀번호"><input id="dt" type="date"><button onclick="ld()">불러오기</button><button onclick="gen()">초안 만들기</button><button onclick="tst()">모델 테스트</button><button onclick="sv()">직접 고친 내용 저장</button><button onclick="pub(0)">공개</button><button onclick="pub(1)">공개 취소</button></div>
+<p class="bar" id="st"></p><div id="redo" class="box" style="display:none;max-width:210mm;margin:8px auto"></div><p class="bar" style="font-size:12px;color:var(--mut);margin:0">▼ 아래 상자는 신문 내용 원문이에요. 오타나 문장을 직접 고친 뒤 <b>직접 고친 내용 저장</b>을 누르면 그대로 저장돼요(AI가 다시 쓰지 않아요). 기사를 통째로 바꾸려면 <b>초안 만들기</b>를 쓰세요. ※ 따옴표·쉼표·괄호는 지우지 마세요.</p><div class="bar"><textarea id="ed" style="width:210mm;max-width:100%;height:220px;font:12px monospace"></textarea></div><div id="app"></div>
 <script src="render.js"></script><script>
 const $=i=>document.getElementById(i);$('pw').value=sessionStorage.k||'';
 const H=()=>{sessionStorage.k=$('pw').value;return{'x-key':$('pw').value,'content-type':'application/json'}};
 const P=(u,b)=>fetch(u,{method:'POST',headers:H(),body:JSON.stringify(b)}).then(r=>r.json());
 async function ld(){const r=await fetch('/api/admin/issue'+($('dt').value?'?date='+$('dt').value:''),{headers:H()});const j=await r.json();
-if(!r.ok){$('st').textContent=j.error;return}$('dt').value=j.date;$('st').textContent=j.date+' · 상태: '+(j.status=='published'?'공개됨':'초안')+' · ⚠ 사진 출처가 확인 안 된 기사: '+j.data.articles.filter(a=>!a.verified).length+'개'+(j.data.idiom&&!j.data.idiom.img&&j.data.idiom.imgError?' · 🖼 그림 실패: '+j.data.idiom.imgError:'')+(j.data.redoError?' · ❌ 지난 부분 재생성 실패: '+j.data.redoError:'');
+if(!r.ok){$('st').textContent=j.error;window.cur=null;return}$('dt').value=j.date;window.curU=j.updated_at;window.curE=j.data.redoError||'';
+if(!j.data.articles){window.cur=null;$('app').innerHTML='';$('ed').value='';$('st').textContent=j.date+' · '+(j.status=='generating'?'⏳ 만드는 중… '+(j.data.stage||''):j.status=='failed'?'❌ 만들지 못했어요: '+(j.data.error||'이유 모름')+' (초안 만들기를 다시 눌러 보세요)':'아직 신문 내용이 없어요');return}$('st').textContent=j.date+' · 상태: '+(j.status=='published'?'공개됨':'초안')+' · ⚠ 사진 출처가 확인 안 된 기사: '+j.data.articles.filter(a=>a&&!a.verified).length+'개'+(j.data.idiom&&!j.data.idiom.img&&j.data.idiom.imgError?' · 🖼 그림 실패: '+j.data.idiom.imgError:'')+(j.data.redoError?' · ❌ 지난 부분 재생성 실패: '+j.data.redoError:'');
 const e=JSON.parse(JSON.stringify(j.data));if(e.idiom)e.idiom.img=e.idiom.img?'(그림 있음)':'';$('ed').value=JSON.stringify(e,null,1);$('app').innerHTML=render(j.data,j.date);window.cur=j.data;window.curDate=j.date}
-async function sv(){const d=JSON.parse($('ed').value);if(window.cur.idiom?.img&&d.idiom&&d.idiom.img==='(그림 있음)')d.idiom.img=window.cur.idiom.img;alert((await P('/api/admin/save',{date:$('dt').value,data:d})).error||'저장했어요');ld()}
+async function sv(){let d;try{d=JSON.parse($('ed').value)}catch(e){alert('아래 상자의 글에 문법 오류가 있어 저장하지 않았어요.\n따옴표("), 쉼표(,), 괄호가 지워지지 않았는지 확인하세요.\n'+e.message);return}if(window.cur.idiom?.img&&d.idiom&&d.idiom.img==='(그림 있음)')d.idiom.img=window.cur.idiom.img;alert((await P('/api/admin/save',{date:$('dt').value,data:d})).error||'저장했어요');ld()}
 async function pub(u){alert((await P('/api/admin/publish',{date:$('dt').value,unpublish:u})).error||'완료');ld()}
 async function tst(){$('st').textContent='테스트 중…';const j=await P('/api/admin/test',{});$('st').textContent='';alert(JSON.stringify(j,null,1))}
-async function run(parts){$('redo').style.display='none';alert((await P('/api/admin/generate',{date:$('dt').value||undefined,parts})).msg||'비밀번호를 확인하세요')}
-function gen(){
+let poll;
+function watch(){clearInterval(poll);let n=0;
+ poll=setInterval(async()=>{if(++n>100){clearInterval(poll);$('st').textContent='시간이 오래 걸려요. 잠시 뒤 [불러오기]를 눌러 확인하세요';return}
+  const r=await fetch('/api/admin/issue?date='+$('dt').value,{headers:H()}).catch(()=>null);if(!r||!r.ok)return;const j=await r.json(),d=j.data||{};
+  if(j.status=='generating'){$('st').textContent='⏳ 만드는 중… '+(d.stage||'시작')+' (끝나면 이 화면에 자동으로 나타나요)';return}
+  if(j.updated_at!==window.curU||(d.redoError||'')!==window.curE||j.status=='failed'){clearInterval(poll);await ld();if(d.redoError&&(d.redoError!==window.prevRedoErr))alert('다시 만들지 못했어요: '+d.redoError)}},8000)}
+async function run(parts){$('redo').style.display='none';const j=await P('/api/admin/generate',{date:$('dt').value||undefined,parts});
+ if(!j.ok){alert(j.msg||j.error||'비밀번호를 확인하세요');return}
+ window.prevRedoErr=window.cur?.redoError||'';
+ const r=await fetch('/api/admin/issue?date='+($('dt').value||''),{headers:H()}).catch(()=>null);if(r&&r.ok){const x=await r.json();window.curU=x.updated_at;window.curE=x.data.redoError||''}
+ $('st').textContent='⏳ 만드는 중… 끝나면 이 화면에 자동으로 나타나요 (2~3분)';watch()}
+async function gen(){
+ if(!$('dt').value)$('dt').value=new Date(Date.now()+9*36e5).toISOString().slice(0,10);
+ await ld();
  const d=window.cur;
- if(!d||!d.articles||($('dt').value&&window.curDate&&$('dt').value!==window.curDate)){run();return}
- const R=$('redo'),rows=d.articles.map((a,i)=>`<label style="display:block"><input type="checkbox" class="rp" value="a${i}" onchange="if(this.checked)document.querySelector('.rp[value=quiz]').checked=true"> 기사 ${i+1} · [${esc(a.section)}] ${esc(a.title)} <small>(${esc(a.site||'')})</small></label>`).join('')
+ if(!d||!d.articles){run();return}
+ const miss=[4,5].filter(i=>!d.articles[i]).map(i=>`<label style="display:block"><input type="checkbox" class="rp" value="a${i}" onchange="if(this.checked)document.querySelector('.rp[value=quiz]').checked=true"> 3쪽 기사 추가 · ${['스포츠','국제'][i-4]} (새로 만들기)</label>`).join('');
+ const R=$('redo'),rows=d.articles.map((a,i)=>!a?'':`<label style="display:block"><input type="checkbox" class="rp" value="a${i}" onchange="if(this.checked)document.querySelector('.rp[value=quiz]').checked=true"> 기사 ${i+1} · [${esc(a.section)}] ${esc(a.title)} <small>(${esc(a.site||'')})</small></label>`).join('')+miss
+ +`<label style="display:block"><input type="checkbox" class="rp" value="extra"> 3쪽 코너(영어 한 마디·속담·실천·이야기 나누기)${d.extra?'':' · 지금 없음'}</label>`
  +`<label style="display:block"><input type="checkbox" class="rp" value="idiom"> 네컷 사자성어 · ${esc(d.idiom?.word||'')}</label>`
  +`<label style="display:block"><input type="checkbox" class="rp" value="idimg"> 네컷 그림만 다시 그리기 <small>(사자성어는 그대로)${d.idiom?.img?'':' · 지금 그림 없음'}</small></label>`
  +`<label style="display:block"><input type="checkbox" class="rp" value="book"> 오늘의 책 · ${esc(d.book?.title||'')}</label>`

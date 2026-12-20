@@ -14,7 +14,8 @@ async function og(url) {
     return { url: r.url, img: img && new URL(img, r.url).href, site: m('og:site_name'), author: m('author') || m('article:author') || m('dable:author'), desc: (m('og:description') || m('description') || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'") };
   } catch { return {}; }
 }
-const SL = ['과학', '문화', '사회', '경제'];
+const SL = ['과학', '문화', '사회', '경제', '스포츠', '국제'];
+const BAD = /사망|숨져|숨진|살해|살인|총격|테러|폭격|참사|성폭|성추행|학대|마약|자살|시신|폭행|흉기|도박|음주운전|전사|공습/; // 어린이 신문에 맞지 않는 제목은 건너뜁니다
 // 네컷 그림: IMAGE_MODEL을 먼저, 실패하면 알려진 이미지 모델로 차례로 시도하고, 실패 이유를 남깁니다.
 async function draw(idiom) {
   const ip = `따뜻한 수채화풍 4컷 만화. 2x2 네 칸. 글자, 말풍선, 숫자, 간판 글씨는 절대 넣지 않음. 사자성어 '${idiom.word}'의 이야기: ` +
@@ -40,19 +41,20 @@ export default async (req) => {
     return;
   }
   const stage = s => sql`UPDATE issues SET data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('stage', ${s}::text), updated_at=now() WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
-  let parts = null; // 부분 재생성: 'a0'~'a3'(기사 1~4), 'idiom', 'book', 'quiz'
+  let parts = null, hadPrev = false; // 부분 재생성: 'a0'~'a3'(기사 1~4), 'idiom', 'book', 'quiz'
   try {
   await init();
   const old = await sql`SELECT status, data FROM issues WHERE date=${date}`;
   if (old[0] && !body.force) return;
-  const prev = old[0] && Array.isArray(old[0].data?.articles) && old[0].data.articles.length === 4 ? old[0].data : null;
+  const prev = old[0] && Array.isArray(old[0].data?.articles) && old[0].data.articles.length >= 4 ? old[0].data : null;
+  hadPrev = !!prev;
   if (prev && Array.isArray(body.parts) && body.parts.length) parts = new Set(body.parts);
   const want = k => !parts || parts.has(k);
-  const slots = [0, 1, 2, 3].filter(i => want('a' + i));
+  const slots = [0, 1, 2, 3, 4, 5].filter(i => want('a' + i));
   await stage('함수 시작');
 
   const recent = await sql`SELECT data FROM issues WHERE date >= to_char(${date}::date - 30, 'YYYY-MM-DD') AND jsonb_typeof(data->'articles') IS NOT NULL`;
-  const seen = new Set(recent.flatMap(r => r.data.articles.map(a => a.link || a.url)));
+  const seen = new Set(recent.flatMap(r => r.data.articles.map(a => a?.link || a?.url)));
   const usedIdioms = [...new Set(recent.map(r => r.data.idiom?.word).filter(Boolean))].join(', ');
   const usedBooks = [...new Set(recent.map(r => r.data.book?.title).filter(Boolean))].join(', ');
 
@@ -64,12 +66,12 @@ export default async (req) => {
     const cache = {};
     const pool = sec => cache[sec] ||= Promise.all(feeds[sec].map(u => loadFeed(u).catch(e => (console.error(e.message), [])))).then(r => r.flat());
     const pick = async sec => {
-      const fresh = (await pool(sec)).filter(i => !seen.has(i.link)).sort((x, y) => y.time - x.time);
+      const fresh = (await pool(sec)).filter(i => !seen.has(i.link) && !BAD.test(i.title)).sort((x, y) => y.time - x.time);
       const day = fresh.filter(i => Date.now() - i.time < 3 * 864e5);
       const c = (day.length ? day : fresh).slice(0, 3); // 상위 3개 중 무작위 → 여러 사이트가 섞이도록
       return c[Math.floor(Math.random() * c.length)];
     };
-    const alt = { 과학: '문화', 문화: '과학', 사회: '경제', 경제: '사회' };
+    const alt = { 과학: '문화', 문화: '과학', 사회: '경제', 경제: '사회', 국제: '사회' };
     const usable = async (sec, label) => {
       for (let n = 0; n < 4; n++) {
         const it = await pick(sec);
@@ -82,7 +84,7 @@ export default async (req) => {
     };
     for (const i of slots) {
       const sec = SL[i];
-      items[i] = await usable(sec, sec) || await usable(alt[sec], alt[sec]) || await usable('어린이', sec);
+      items[i] = await usable(sec, sec) || (alt[sec] && await usable(alt[sec], alt[sec])) || await usable('어린이', sec);
       if (!items[i]) throw new Error(`${sec} 기사로 쓸 새 RSS 기사를 찾지 못했어요. RSS_FEEDS 주소를 확인하세요`);
     }
   }
@@ -95,9 +97,13 @@ export default async (req) => {
   }
   if (want('idiom')) { spec.push('"idiom":{}'); rules.push(`idiom은 초등 필수 사자성어 1개: word, hanja, meaning, scenes(글자 없는 그림 장면 4개), lines(따뜻한 짧은 대사 4개). 최근 쓴 것은 피하세요: ${[usedIdioms, prev?.idiom?.word].filter(Boolean).join(', ') || '없음'}.`); }
   if (want('book')) { spec.push('"book":{}'); rules.push(`book은 초등 추천 도서 1권: title, author, intro(3문장). 실제 존재하는 책만. 최근 쓴 책은 피하세요: ${[usedBooks, prev?.book?.title].filter(Boolean).join(', ') || '없음'}.`); }
+  const titles = [0, 1, 2, 3, 4, 5].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
+  if (want('extra')) {
+    spec.push('"extra":{"english":{},"proverb":{},"mission":{},"debate":{}}');
+    rules.push(`extra는 3쪽 코너입니다. english{phrase(초등학생이 쓸 쉬운 영어 표현 1개),ko(뜻),example(짧은 영어 예문),exampleKo(예문 뜻)}, proverb{text(초등 수준 속담 1개),meaning(뜻 풀이),example(어떤 때 쓰는지 한 문장)}, mission{text(오늘 하루 교실이나 집에서 실천할 쉽고 따뜻한 미션 1개)}, debate{q(친구와 이야기해 볼 질문 1개. 이번 신문 기사(${titles})와 관련 있으면 좋음)}. 사실이 불확실한 내용은 쓰지 마세요.` + (prev?.extra ? ` 이전과 다르게: ${prev.extra.english?.phrase} / ${prev.extra.proverb?.text}` : ''));
+  }
   if (want('quiz')) {
     spec.push('"quiz":{"nonsense":{},"vocab":{}}');
-    const titles = [0, 1, 2, 3].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
     rules.push(`quiz: nonsense{q,a} 1개(초등학생 넌센스 퀴즈), vocab{q,hint(초성),a} 1개. 어휘 퀴즈는 이번 신문 기사(${titles})에 나올 만한 쉬운 낱말로 내세요.` + (prev?.quiz ? ` 이전 퀴즈와 다르게: ${prev.quiz.nonsense?.q} / ${prev.quiz.vocab?.a}` : ''));
   }
   const src = slots.map((s, n) => `[${n}] 섹션:${items[s].sec}\n제목: ${items[s].title}\n요약: ${items[s].summary}`).join('\n\n');
@@ -108,7 +114,7 @@ ${rules.join('\n')}
   if (!m) throw new Error('모델이 JSON을 돌려주지 않았어요: ' + t.slice(0, 200));
   const r = JSON.parse(m[0]);
   if (slots.length && (r.articles || []).length < slots.length) throw new Error('모델이 기사를 모자라게 돌려줬어요');
-  for (const k of ['idiom', 'book', 'quiz']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
+  for (const k of ['idiom', 'book', 'quiz', 'extra']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
   await stage('글 작성 완료');
 
   // ---- 합치기 ----
@@ -123,6 +129,7 @@ ${rules.join('\n')}
   }));
   d.via = 'RSS';
   if (want('quiz')) d.quiz = r.quiz;
+  if (want('extra')) d.extra = r.extra;
   if (want('book')) {
     d.book = r.book;
     if (process.env.KAKAO_REST_KEY) {
@@ -146,7 +153,7 @@ ${rules.join('\n')}
   } catch (e) {
     console.error(e);
     const msg = String(e.message).slice(0, 300);
-    if (parts) await sql`UPDATE issues SET data = data || jsonb_build_object('redoError', ${msg}::text) WHERE date=${date}`.catch(x => console.error('상태 기록 실패', x.message));
+    if (parts || hadPrev) await sql`UPDATE issues SET updated_at=now(), data = data || jsonb_build_object('redoError', ${msg}::text) WHERE date=${date}`.catch(x => console.error('상태 기록 실패', x.message));
     else await sql`UPDATE issues SET status='failed', updated_at=now(), data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${msg}::text) WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
   }
 };

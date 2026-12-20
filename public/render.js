@@ -7,6 +7,16 @@ function art(a) {
   return `<article><span class="tag">${esc(a.section)}</span><h2>${esc(a.title)}</h2>${byline}${pic}${(a.body || []).map(t => `<p>${esc(t)}</p>`).join('')}
 <p><b>개념 설명</b> ${esc(a.concept)}</p><div class="think">🤔 <b>생각해 보기</b> ${esc(a.think)}</div><div class="vocab">📘 <b>핵심 어휘</b> ${(a.vocab || []).map(esc).join(' · ')}</div></article>`;
 }
+function page3(a, x, head) {
+  if (!a || !a[4] || !a[5]) return '';
+  const e = x?.english || {}, p = x?.proverb || {};
+  const boxes = x ? `<div class="grid2">
+<div class="box"><h3>🌏 오늘의 영어 한 마디</h3><p><b>${esc(e.phrase)}</b> · ${esc(e.ko)}</p><p>${esc(e.example)}<br><small>${esc(e.exampleKo)}</small></p></div>
+<div class="box"><h3>📜 오늘의 속담</h3><p><b>${esc(p.text)}</b></p><p>${esc(p.meaning)}</p><p><small>${esc(p.example)}</small></p></div>
+<div class="box"><h3>🌱 오늘의 작은 실천</h3><p>${esc(x.mission?.text)}</p></div>
+<div class="box"><h3>💬 친구와 이야기해 봐요</h3><p>${esc(x.debate?.q)}</p></div></div>` : '';
+  return `<section class="page">${head(3)}<div class="cols">${art(a[4])}${art(a[5])}</div>${boxes}</section>`;
+}
 function render(d, date) {
   const [a, i, b, q] = [d.articles, d.idiom, d.book, d.quiz];
   const head = n => `<header><h1>신안초 어린이신문</h1><p>${esc(date)} · ${n}쪽</p></header>`;
@@ -16,5 +26,5 @@ function render(d, date) {
 <section class="page">${head(2)}<div class="cols">${art(a[2])}${art(a[3])}</div>
 <div class="box"><h3>🖼 네컷 사자성어 · ${esc(i.word)}(${esc(i.hanja)})</h3><p><b>뜻</b> ${esc(i.meaning)}</p>
 <div class="toon${i.img ? '' : ' noimg'}">${i.img ? `<img src="${i.img}" alt="">` : ''}<ol>${(i.lines || []).map(l => `<li>${esc(l)}</li>`).join('')}</ol></div></div>
-<div class="box"><h3>📚 오늘의 책</h3><div class="book">${b.cover ? `<img src="${esc(b.cover)}" alt="표지">` : ''}<div><b>${esc(b.title)}</b> · ${esc(b.author)}<p>${esc(b.intro)}</p>${b.link ? `<a href="${esc(b.link)}" target="_blank" rel="noopener">책 정보 보기</a>` : ''}</div></div></div></section>`;
+<div class="box"><h3>📚 오늘의 책</h3><div class="book">${b.cover ? `<img src="${esc(b.cover)}" alt="표지">` : ''}<div><b>${esc(b.title)}</b> · ${esc(b.author)}<p>${esc(b.intro)}</p>${b.link ? `<a href="${esc(b.link)}" target="_blank" rel="noopener">책 정보 보기</a>` : ''}</div></div></div></section>` + page3(a, d.extra, head);
 }

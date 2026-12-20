@@ -32,12 +32,12 @@ export default async (req) => {
     const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, data->>'stage' AS stage, updated_at FROM issues WHERE date=${t}`;
     return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'IMAGE_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
   }
-  if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' AND jsonb_typeof(data->'articles') IS NOT NULL ORDER BY date DESC LIMIT 60`);
+  if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' AND jsonb_typeof(data->'articles') IS NOT NULL ORDER BY date DESC LIMIT 1000`);
   const key = req.headers.get('x-key');
   if (!process.env.ADMIN_PASSWORD || key !== process.env.ADMIN_PASSWORD) return json({ error: '비밀번호가 달라요' }, 401);
   const b = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
   if (p === 'admin/issue') {
-    const r = date ? await sql`SELECT date,status,data FROM issues WHERE date=${date}` : await sql`SELECT date,status,data FROM issues ORDER BY date DESC LIMIT 1`;
+    const r = date ? await sql`SELECT date,status,data,updated_at FROM issues WHERE date=${date}` : await sql`SELECT date,status,data,updated_at FROM issues ORDER BY date DESC LIMIT 1`;
     return r[0] ? json(r[0]) : json({ error: '초안이 없어요. 초안 만들기를 눌러 주세요' }, 404);
   }
   if (p === 'admin/save') { await sql`UPDATE issues SET data=${JSON.stringify(b.data)}::jsonb, updated_at=now() WHERE date=${b.date}`; return json({ ok: 1 }); }
