@@ -1,4 +1,4 @@
-import { sql, init, json, kst } from './lib.mjs';
+import { sql, init, json, kst, parseFeeds, loadFeed } from './lib.mjs';
 export default async (req) => {
   await init();
   const u = new URL(req.url), p = u.pathname.replace(/^\/api\/?/, ''), date = u.searchParams.get('date');
@@ -30,7 +30,7 @@ export default async (req) => {
   if (p === 'health') {
     const e = process.env, t = kst();
     const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, data->>'stage' AS stage, updated_at FROM issues WHERE date=${t}`;
-    return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'IMAGE_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
+    return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'IMAGE_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY', 'RSS_FEEDS'].map(k => [k, !!e[k]])), issue: r[0] || null });
   }
   if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' AND jsonb_typeof(data->'articles') IS NOT NULL ORDER BY date DESC LIMIT 60`);
   const key = req.headers.get('x-key');
@@ -55,7 +55,9 @@ export default async (req) => {
       } catch (e) { return '실패: ' + e.message; }
     };
     const m = process.env.TEXT_MODEL;
-    return json({ TEXT_MODEL: m, 글만: await t(m, {}), 검색연결: await t(m, { tools: [{ google_search: {} }] }), IMAGE_MODEL: process.env.IMAGE_MODEL });
+    const rss = {};
+    for (const [sec, us] of Object.entries(parseFeeds())) for (const f of us) rss[sec + ' ' + f] = await loadFeed(f).then(a => `성공(${a.length}건, 최신: ${a[0]?.title?.slice(0, 30) || '-'})`).catch(e => '실패: ' + e.message);
+    return json({ TEXT_MODEL: m, 글만: await t(m, {}), 검색연결: await t(m, { tools: [{ google_search: {} }] }), IMAGE_MODEL: process.env.IMAGE_MODEL, RSS: Object.keys(rss).length ? rss : 'RSS_FEEDS 미설정' });
   }
   if (p === 'admin/generate') {
     const gd = b.date || kst();

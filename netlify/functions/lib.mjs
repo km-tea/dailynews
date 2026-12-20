@@ -5,3 +5,29 @@ export const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s,
 export async function init() {
   await sql`CREATE TABLE IF NOT EXISTS issues(date text PRIMARY KEY, status text NOT NULL DEFAULT 'draft', data jsonb NOT NULL, updated_at timestamptz DEFAULT now())`;
 }
+
+// ---- RSS (검색 연결을 쓸 수 없을 때의 대체 경로) ----
+// RSS_FEEDS 형식: 줄바꿈 또는 쉼표로 구분, 한 줄에 `섹션=주소`. 섹션은 과학·문화·사회·경제, 그리고 분야 구분이 없는 어린이 신문용 `어린이`(빈 칸 채우기용). 같은 섹션을 여러 줄 써도 됩니다.
+export function parseFeeds(s = process.env.RSS_FEEDS || '') {
+  const f = { 과학: [], 문화: [], 사회: [], 경제: [], 어린이: [] };
+  for (const t of s.split(/[\s,]+/)) {
+    const m = t.match(/^(과학|문화|사회|경제|어린이)=(https?:\/\/.+)$/);
+    if (m) f[m[1]].push(m[2]);
+  }
+  return f;
+}
+const dec = s => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+const tag = (x, n) => { const m = x.match(new RegExp('<' + n + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + n + '>', 'i')); return m ? dec(m[1]).trim() : ''; };
+export function parseRss(xml) {
+  return [...xml.matchAll(/<item[\s>][\s\S]*?<\/item>/gi)].map(([x]) => {
+    const raw = tag(x, 'description') || tag(x, 'content:encoded');
+    const img = (x.match(/<(?:enclosure|media:content|media:thumbnail)[^>]+url=["']([^"']+)["']/i) || raw.match(/<img[^>]+src=["']([^"']+)["']/i) || [])[1];
+    const time = Date.parse(tag(x, 'pubDate') || tag(x, 'dc:date'));
+    return { title: tag(x, 'title'), link: tag(x, 'link'), summary: raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 700), img: img || null, time: isNaN(time) ? 0 : time };
+  }).filter(i => i.title && i.link);
+}
+export async function loadFeed(url) {
+  const r = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ShinanNews/1.0)' }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(url + ' → HTTP ' + r.status);
+  return parseRss(await r.text());
+}
