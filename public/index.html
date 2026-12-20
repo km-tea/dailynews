@@ -1,8 +1,11 @@
 <!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>신안초 어린이신문</title><link rel="stylesheet" href="style.css"></head><body>
-<div class="bar"><select id="sel"></select><button onclick="print()">🖨 A4 인쇄 / PDF 저장</button></div><div id="app">불러오는 중…</div>
+<div class="bar"><select id="sel"></select><button onclick="print()">🖨 A4 인쇄 / PDF 저장</button><a href="/admin.html" style="font-size:12px;color:#888">🔒 교사</a></div><div id="app">불러오는 중…</div>
 <script src="render.js"></script><script>
 const app=document.getElementById('app'),sel=document.getElementById('sel');
-async function load(d){const r=await fetch('/api/issue'+(d?'?date='+d:''));const j=await r.json();app.innerHTML=r.ok?render(j.data,j.date):'<p style="text-align:center">'+esc(j.error)+'</p>'}
-fetch('/api/list').then(r=>r.json()).then(l=>{sel.innerHTML=l.map(x=>`<option>${x.date}</option>`).join('')});
-sel.onchange=()=>load(sel.value);load();
+let timer;
+async function load(d){clearTimeout(timer);const r=await fetch('/api/issue'+(d?'?date='+d:''));const j=await r.json();
+if(r.status==202){const f=j.status=='failed',g=j.gaveUp;app.innerHTML='<p style="text-align:center;font-size:16px">'+(g?'오늘 신문을 만들지 못했어요. 선생님께 알려 주세요.':f?'오늘 신문을 만들지 못했어요. 잠시 뒤 다시 시도할게요.':'📰 오늘 신문을 만들고 있어요. 1~3분쯤 걸려요!')+'</p>'+(j.prev?'<p style="text-align:center;color:#888">그동안 지난 신문을 읽어 보세요 ('+j.prev.date+')</p>'+render(j.prev.data,j.prev.date):'');if(!g)timer=setTimeout(()=>load(),f?30000:8000);return}
+app.innerHTML=r.ok?render(j.data,j.date):'<p style="text-align:center">'+esc(j.error)+'</p>';if(r.ok&&!d)loadList()}
+function loadList(){fetch('/api/list').then(r=>r.json()).then(l=>{sel.innerHTML='<option value="">지난 신문 보기</option>'+l.map(x=>`<option>${x.date}</option>`).join('')})}
+sel.onchange=()=>load(sel.value);loadList();load();
 </script></body></html>

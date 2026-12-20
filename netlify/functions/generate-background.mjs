@@ -21,6 +21,7 @@ export default async (req) => {
   await init();
   const old = await sql`SELECT status FROM issues WHERE date=${date}`;
   if (old[0] && !body.force) return;
+  try {
   const prompt = `오늘은 ${date}입니다. 구글 검색으로 최근 2일 안의 한국어 뉴스를 찾아 초등 6학년이 이해할 수 있는 어린이신문을 만드세요.
 규칙: 기사 4개. articles[0],[1]의 section은 "과학" 또는 "문화", articles[2],[3]은 "사회" 또는 "경제". 매일 주제는 겹치지 않게. 검색에서 실제로 확인한 사실만 쓰고 모르는 숫자는 쓰지 마세요. url은 검색에서 본 실제 기사 주소만 쓰세요.
 기사마다 body(문단 3~4개, 쉬운 말), concept(개념 설명), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우세요.
@@ -47,6 +48,11 @@ quiz: nonsense{q,a} 1개, vocab{q,hint(초성),a} 1개(오늘 기사에 나온 �
     const p = (j.candidates?.[0]?.content?.parts || []).find(x => x.inlineData);
     if (p) d.idiom.img = `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`;
   } catch {}
-  await sql`INSERT INTO issues(date,status,data) VALUES(${date},'draft',${JSON.stringify(d)}::jsonb)
-    ON CONFLICT(date) DO UPDATE SET status='draft', data=EXCLUDED.data, updated_at=now()`;
+  const st = process.env.AUTO_PUBLISH === 'false' ? 'draft' : 'published';
+  await sql`INSERT INTO issues(date,status,data) VALUES(${date},${st},${JSON.stringify(d)}::jsonb)
+    ON CONFLICT(date) DO UPDATE SET status=${st}, data=EXCLUDED.data, updated_at=now()`;
+  } catch (e) {
+    console.error(e);
+    await sql`UPDATE issues SET status='failed', updated_at=now() WHERE date=${date} AND status='generating'`;
+  }
 };
