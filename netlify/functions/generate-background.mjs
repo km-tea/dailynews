@@ -15,6 +15,22 @@ async function og(url) {
   } catch { return {}; }
 }
 // 신문 배치: 1쪽 과학·경제 / 2쪽 스포츠·문화 / 3쪽 국제·사회
+// Gemini 응답을 JSON으로 읽습니다. JSON 모드로 요청하고, 형식이 깨졌으면 이유를 알려 주며 최대 3번까지 다시 요청합니다.
+function parseJson(t) {
+  t = String(t).replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '');
+  const m = t.match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('JSON이 없어요: ' + t.slice(0, 80));
+  try { return JSON.parse(m[0]); } catch (e) { return JSON.parse(m[0].replace(/,\s*([}\]])/g, '$1')); }
+}
+async function askJson(prompt) {
+  let last = '';
+  for (let n = 0; n < 3; n++) {
+    const text = prompt + '\n\n주의: 문자열 안에는 큰따옴표(")를 쓰지 말고 작은따옴표(\')를 쓰세요. 줄바꿈은 \\n으로 쓰고, 마지막 항목 뒤에 쉼표를 붙이지 마세요.' + (n ? `\n(이전 응답이 올바른 JSON이 아니었어요: ${last}. 같은 내용을 올바른 JSON으로 다시 출력하세요.)` : '');
+    const t = txt(await call(process.env.TEXT_MODEL, { contents: [{ parts: [{ text }] }], generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 16000 } }));
+    try { return parseJson(t); } catch (e) { last = e.message.slice(0, 100); console.error('JSON 읽기 실패(' + (n + 1) + '/3):', last); }
+  }
+  throw new Error('모델이 올바른 JSON을 3번 모두 돌려주지 않았어요(' + last + '). 잠시 뒤 다시 시도해 주세요');
+}
 const SL = ['과학', '경제', '스포츠', '문화', '국제', '사회'];
 const BAD = /사망|숨져|숨진|살해|살인|총격|테러|폭격|참사|성폭|성추행|학대|마약|자살|시신|폭행|흉기|도박|음주운전|전사|공습/; // 어린이 신문에 맞지 않는 제목은 건너뜁니다
 const DAY = 864e5;
@@ -121,12 +137,9 @@ export default async (req) => {
     rules.push(`quiz: nonsense{q,a} 1개(초등학생 넌센스 퀴즈), vocab{q,hint(초성),a} 1개. 어휘 퀴즈는 이번 신문 기사(${titles})에 나올 만한 쉬운 낱말로 내세요.` + (prev?.quiz ? ` 이전 퀴즈와 다르게: ${prev.quiz.nonsense?.q} / ${prev.quiz.vocab?.a}` : ''));
   }
   const src = slots.map((s, n) => `[${n}] 섹션:${items[s].sec}\n제목: ${items[s].title}\n요약: ${items[s].summary}`).join('\n\n');
-  const t = !spec.length ? '{}' : txt(await call(process.env.TEXT_MODEL, { contents: [{ parts: [{ text: `오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.
+  const r = !spec.length ? {} : await askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.
 ${rules.join('\n')}
-설명 없이 JSON만 출력: {${spec.join(',')}}` + (src ? '\n\n' + src : '') }] }] }));
-  const m = t.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error('모델이 JSON을 돌려주지 않았어요: ' + t.slice(0, 200));
-  const r = JSON.parse(m[0]);
+설명 없이 JSON만 출력: {${spec.join(',')}}` + (src ? '\n\n' + src : ''));
   if (slots.length && (r.articles || []).length < slots.length) throw new Error('모델이 기사를 모자라게 돌려줬어요');
   if (want('idiom') && !(Array.isArray(r.idioms) && r.idioms.length >= 2)) throw new Error('모델 응답에 사자성어 2개가 없어요');
   for (const k of ['book', 'quiz', 'extra']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
