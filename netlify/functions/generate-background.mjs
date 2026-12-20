@@ -1,4 +1,4 @@
-import { sql, init, kst, parseFeeds, loadFeed } from './lib.mjs';
+import { sql, init, kst, parseFeeds, loadFeed, cleanBy } from './lib.mjs';
 const G = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const call = (m, b) => fetch(G + m + ':generateContent', { method: 'POST',
   headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(b), signal: AbortSignal.timeout(300000) }).then(r => r.json()).then(j => { if (j.error) throw new Error(j.error.message); return j; });
@@ -11,8 +11,24 @@ async function og(url) {
     const m = p => (h.match(new RegExp('<meta[^>]+(?:property|name)=["\']' + p + '["\'][^>]*content=["\']([^"\']+)["\']', 'i')) ||
       h.match(new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']' + p + '["\']', 'i')) || [])[1];
     const img = m('og:image');
-    return { url: r.url, img: img && new URL(img, r.url).href, site: m('og:site_name'), desc: (m('og:description') || m('description') || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'") };
+    return { url: r.url, img: img && new URL(img, r.url).href, site: m('og:site_name'), author: m('author') || m('article:author') || m('dable:author'), desc: (m('og:description') || m('description') || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'") };
   } catch { return {}; }
+}
+const SL = ['과학', '문화', '사회', '경제'];
+// 네컷 그림: IMAGE_MODEL을 먼저, 실패하면 알려진 이미지 모델로 차례로 시도하고, 실패 이유를 남깁니다.
+async function draw(idiom) {
+  const ip = `따뜻한 수채화풍 4컷 만화. 2x2 네 칸. 글자, 말풍선, 숫자, 간판 글씨는 절대 넣지 않음. 사자성어 '${idiom.word}'의 이야기: ` +
+    idiom.scenes.map((s, i) => `${i + 1}컷 ${s}`).join(' / ');
+  const errs = [];
+  for (const m of [...new Set([process.env.IMAGE_MODEL, 'gemini-2.5-flash-image', 'gemini-3-pro-image-preview'].filter(Boolean))]) {
+    try {
+      const j = await call(m, { contents: [{ parts: [{ text: ip }] }], generationConfig: { responseModalities: ['IMAGE', 'TEXT'] } });
+      const p = (j.candidates?.[0]?.content?.parts || []).find(x => x.inlineData);
+      if (p) return { img: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}` };
+      errs.push(m + ': 그림 없이 글만 돌려줬어요');
+    } catch (e) { errs.push(m + ': ' + String(e.message).slice(0, 140)); }
+  }
+  return { err: errs.join(' | ') };
 }
 export default async (req) => {
   const body = await req.json().catch(() => ({}));
@@ -24,81 +40,113 @@ export default async (req) => {
     return;
   }
   const stage = s => sql`UPDATE issues SET data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('stage', ${s}::text), updated_at=now() WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
+  let parts = null; // 부분 재생성: 'a0'~'a3'(기사 1~4), 'idiom', 'book', 'quiz'
   try {
   await init();
-  const old = await sql`SELECT status FROM issues WHERE date=${date}`;
+  const old = await sql`SELECT status, data FROM issues WHERE date=${date}`;
   if (old[0] && !body.force) return;
+  const prev = old[0] && Array.isArray(old[0].data?.articles) && old[0].data.articles.length === 4 ? old[0].data : null;
+  if (prev && Array.isArray(body.parts) && body.parts.length) parts = new Set(body.parts);
+  const want = k => !parts || parts.has(k);
+  const slots = [0, 1, 2, 3].filter(i => want('a' + i));
   await stage('함수 시작');
-  const common = `기사 4개. articles[0],[1]의 section은 "과학" 또는 "문화", articles[2],[3]은 "사회" 또는 "경제". 매일 주제는 겹치지 않게.
-기사마다 body(문단 3~4개, 쉬운 말), concept(개념 설명), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우세요.
-idiom은 초등 필수 사자성어 1개: word, hanja, meaning, scenes(글자 없는 그림 장면 4개), lines(따뜻한 짧은 대사 4개).
-book은 초등 추천 도서 1권: title, author, intro(3문장). 실제 존재하는 책만.
-quiz: nonsense{q,a} 1개, vocab{q,hint(초성),a} 1개(오늘 기사에 나온 쉬운 어휘).
-설명 없이 JSON만 출력: {"articles":[{"section","title","url","body":[],"concept","think","vocab":[]}],"idiom":{},"book":{},"quiz":{"nonsense":{},"vocab":{}}}`;
-  let t, items = null, via = 'RSS';
-  {
+
+  const recent = await sql`SELECT data FROM issues WHERE date >= to_char(${date}::date - 30, 'YYYY-MM-DD') AND jsonb_typeof(data->'articles') IS NOT NULL`;
+  const seen = new Set(recent.flatMap(r => r.data.articles.map(a => a.link || a.url)));
+  const usedIdioms = [...new Set(recent.map(r => r.data.idiom?.word).filter(Boolean))].join(', ');
+  const usedBooks = [...new Set(recent.map(r => r.data.book?.title).filter(Boolean))].join(', ');
+
+  // ---- 기사 후보 고르기 (RSS) ----
+  const items = {};
+  if (slots.length) {
     const feeds = parseFeeds();
     if (!Object.values(feeds).some(v => v.length)) throw new Error('RSS_FEEDS가 비어 있어요. Netlify 환경변수 RSS_FEEDS를 입력하세요');
-    const recent = await sql`SELECT data FROM issues WHERE date >= to_char(${date}::date - 7, 'YYYY-MM-DD') AND jsonb_typeof(data->'articles') IS NOT NULL`;
-    const seen = new Set(recent.flatMap(r => r.data.articles.map(a => a.link || a.url)));
     const cache = {};
     const pool = sec => cache[sec] ||= Promise.all(feeds[sec].map(u => loadFeed(u).catch(e => (console.error(e.message), [])))).then(r => r.flat());
     const pick = async sec => {
-      const fresh = (await pool(sec)).filter(i => !seen.has(i.link) ).sort((x, y) => y.time - x.time);
+      const fresh = (await pool(sec)).filter(i => !seen.has(i.link)).sort((x, y) => y.time - x.time);
       const day = fresh.filter(i => Date.now() - i.time < 3 * 864e5);
       const c = (day.length ? day : fresh).slice(0, 3); // 상위 3개 중 무작위 → 여러 사이트가 섞이도록
       return c[Math.floor(Math.random() * c.length)];
     };
-    // 슬롯: 과학, 문화, 사회, 경제. 비면 같은 쪽의 다른 섹션 → 그래도 없으면 '어린이' 묶음으로 채웁니다.
     const alt = { 과학: '문화', 문화: '과학', 사회: '경제', 경제: '사회' };
-    items = [];
-    for (const sec of ['과학', '문화', '사회', '경제']) {
-      let it = await pick(sec), label = sec;
-      if (!it) { it = await pick(alt[sec]); label = alt[sec]; }
-      if (!it) { it = await pick('어린이'); label = sec; }
-      if (it) {
+    const usable = async (sec, label) => {
+      for (let n = 0; n < 4; n++) {
+        const it = await pick(sec);
+        if (!it) return null;
+        seen.add(it.link);
         if (it.summary.length < 60) { const o = await og(it.link); if (o.desc && o.desc.length > it.summary.length) it.summary = o.desc.slice(0, 700); if (!it.img && o.img) it.img = o.img; }
-        it.sec = label; seen.add(it.link); items.push(it);
+        if (it.summary.length >= 30) { it.sec = label; return it; }
       }
+      return null;
+    };
+    for (const i of slots) {
+      const sec = SL[i];
+      items[i] = await usable(sec, sec) || await usable(alt[sec], alt[sec]) || await usable('어린이', sec);
+      if (!items[i]) throw new Error(`${sec} 기사로 쓸 새 RSS 기사를 찾지 못했어요. RSS_FEEDS 주소를 확인하세요`);
     }
-    items = items.filter(i => i.summary.length >= 30);
-    if (items.length < 4) throw new Error(`RSS에서 쓸 수 있는 기사가 ${items.length}개뿐이에요. RSS_FEEDS 주소를 확인하세요`);
-    const src = items.map((a, i) => `[${i}] 섹션:${a.sec}\n제목: ${a.title}\n요약: ${a.summary}`).join('\n\n');
-    t = txt(await call(process.env.TEXT_MODEL, { contents: [{ parts: [{ text: `오늘은 ${date}입니다. 아래 4개의 뉴스 기사(제목·요약)를 초등 6학년이 이해할 수 있는 어린이신문 기사로 다시 쓰세요.
-규칙: articles[i]는 [i]번 기사를 다룹니다(순서 유지, section은 표시된 섹션). 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. concept(개념 설명)에는 일반적인 배경지식을 써도 됩니다. url은 비워 두세요.
-` + common + `
-
-` + src }] }] }));
   }
+
+  // ---- 프롬프트: 필요한 부분만 요청 ----
+  const spec = [], rules = [];
+  if (slots.length) {
+    spec.push('"articles":[{"section","title","url","body":[],"concept","think","vocab":[]}]');
+    rules.push(`articles는 아래 [번호] 기사 ${slots.length}개를 같은 순서로 다시 쓴 ${slots.length}개 항목입니다(section은 표시된 섹션). 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3~4개, 쉬운 말), concept(개념 설명, 일반 배경지식 허용), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요.`);
+  }
+  if (want('idiom')) { spec.push('"idiom":{}'); rules.push(`idiom은 초등 필수 사자성어 1개: word, hanja, meaning, scenes(글자 없는 그림 장면 4개), lines(따뜻한 짧은 대사 4개). 최근 쓴 것은 피하세요: ${[usedIdioms, prev?.idiom?.word].filter(Boolean).join(', ') || '없음'}.`); }
+  if (want('book')) { spec.push('"book":{}'); rules.push(`book은 초등 추천 도서 1권: title, author, intro(3문장). 실제 존재하는 책만. 최근 쓴 책은 피하세요: ${[usedBooks, prev?.book?.title].filter(Boolean).join(', ') || '없음'}.`); }
+  if (want('quiz')) {
+    spec.push('"quiz":{"nonsense":{},"vocab":{}}');
+    const titles = [0, 1, 2, 3].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
+    rules.push(`quiz: nonsense{q,a} 1개(초등학생 넌센스 퀴즈), vocab{q,hint(초성),a} 1개. 어휘 퀴즈는 이번 신문 기사(${titles})에 나올 만한 쉬운 낱말로 내세요.` + (prev?.quiz ? ` 이전 퀴즈와 다르게: ${prev.quiz.nonsense?.q} / ${prev.quiz.vocab?.a}` : ''));
+  }
+  const src = slots.map((s, n) => `[${n}] 섹션:${items[s].sec}\n제목: ${items[s].title}\n요약: ${items[s].summary}`).join('\n\n');
+  const t = !spec.length ? '{}' : txt(await call(process.env.TEXT_MODEL, { contents: [{ parts: [{ text: `오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.
+${rules.join('\n')}
+설명 없이 JSON만 출력: {${spec.join(',')}}` + (src ? '\n\n' + src : '') }] }] }));
   const m = t.match(/\{[\s\S]*\}/);
   if (!m) throw new Error('모델이 JSON을 돌려주지 않았어요: ' + t.slice(0, 200));
-  const d = JSON.parse(m[0]);
-  await stage('기사 작성 완료');
-  await Promise.all(d.articles.map(async (a, i) => {
-    if (items) { const it = items[i]; if (!it) return; a.url = it.link; a.section = it.sec; }
+  const r = JSON.parse(m[0]);
+  if (slots.length && (r.articles || []).length < slots.length) throw new Error('모델이 기사를 모자라게 돌려줬어요');
+  for (const k of ['idiom', 'book', 'quiz']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
+  await stage('글 작성 완료');
+
+  // ---- 합치기 ----
+  const d = parts ? structuredClone(prev) : { articles: [] };
+  for (const k of ['error', 'stage', 'redoError']) delete d[k];
+  await Promise.all(slots.map(async (i, n) => {
+    const a = r.articles[n], it = items[i];
+    a.url = it.link; a.section = it.sec;
     const o = await og(a.url);
-    a.img = o.img || (items && items[i].img) || null; a.site = o.site || (items ? new URL(a.url).hostname.replace(/^www\./, '') : ''); a.link = o.url || a.url; a.verified = !!o.url || !!items;
+    a.img = o.img || it.img || null; a.site = o.site || new URL(a.url).hostname.replace(/^www\./, ''); a.link = o.url || a.url; a.reporter = cleanBy(it.by) || cleanBy(o.author) || ''; a.verified = true;
+    d.articles[i] = a;
   }));
-  d.via = via;
-  if (process.env.KAKAO_REST_KEY) {
-    const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=1&query=' + encodeURIComponent(d.book.title),
-      { headers: { Authorization: 'KakaoAK ' + process.env.KAKAO_REST_KEY } }).then(r => r.json()).catch(() => ({}));
-    const b = k.documents?.[0];
-    if (b) Object.assign(d.book, { cover: b.thumbnail, link: b.url, title: b.title, author: (b.authors || []).join(', ') });
+  d.via = 'RSS';
+  if (want('quiz')) d.quiz = r.quiz;
+  if (want('book')) {
+    d.book = r.book;
+    if (process.env.KAKAO_REST_KEY) {
+      const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=1&query=' + encodeURIComponent(d.book.title),
+        { headers: { Authorization: 'KakaoAK ' + process.env.KAKAO_REST_KEY } }).then(r => r.json()).catch(() => ({}));
+      const b = k.documents?.[0];
+      if (b) Object.assign(d.book, { cover: b.thumbnail, link: b.url, title: b.title, author: (b.authors || []).join(', ') });
+    }
   }
   await stage('사진·표지 확인 완료');
-  try {
-    const ip = `따뜻한 수채화풍 4컷 만화. 2x2 네 칸. 글자, 말풍선, 숫자, 간판 글씨는 절대 넣지 않음. 사자성어 '${d.idiom.word}'의 이야기: ` +
-      d.idiom.scenes.map((s, i) => `${i + 1}컷 ${s}`).join(' / ');
-    const j = await call(process.env.IMAGE_MODEL, { contents: [{ parts: [{ text: ip }] }], generationConfig: { responseModalities: ['IMAGE', 'TEXT'] } });
-    const p = (j.candidates?.[0]?.content?.parts || []).find(x => x.inlineData);
-    if (p) d.idiom.img = `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`;
-  } catch {}
-  const st = process.env.AUTO_PUBLISH === 'false' ? 'draft' : 'published';
+  if (want('idiom')) d.idiom = r.idiom;
+  if (want('idiom') || want('idimg')) {
+    if (!d.idiom?.scenes?.length) throw new Error('사자성어 장면 정보가 없어 그림을 그릴 수 없어요. 사자성어를 새로 만들어 주세요');
+    delete d.idiom.img; delete d.idiom.imgError;
+    const x = await draw(d.idiom);
+    if (x.img) d.idiom.img = x.img; else d.idiom.imgError = x.err;
+  }
+  const st = parts ? old[0].status : (process.env.AUTO_PUBLISH === 'false' ? 'draft' : 'published');
   await sql`INSERT INTO issues(date,status,data) VALUES(${date},${st},${JSON.stringify(d)}::jsonb)
     ON CONFLICT(date) DO UPDATE SET status=${st}, data=EXCLUDED.data, updated_at=now()`;
   } catch (e) {
     console.error(e);
-    await sql`UPDATE issues SET status='failed', updated_at=now(), data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${String(e.message).slice(0, 300)}::text) WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
+    const msg = String(e.message).slice(0, 300);
+    if (parts) await sql`UPDATE issues SET data = data || jsonb_build_object('redoError', ${msg}::text) WHERE date=${date}`.catch(x => console.error('상태 기록 실패', x.message));
+    else await sql`UPDATE issues SET status='failed', updated_at=now(), data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${msg}::text) WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
   }
 };

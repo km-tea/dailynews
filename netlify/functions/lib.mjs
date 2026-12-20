@@ -34,12 +34,20 @@ export function parseFeeds(s = process.env.RSS_FEEDS || DEFAULT_FEEDS) {
 }
 const dec = s => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 const tag = (x, n) => { const m = x.match(new RegExp('<' + n + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + n + '>', 'i')); return m ? dec(m[1]).trim() : ''; };
+export function cleanBy(v) {
+  v = String(v || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  if (!v || v.length > 40 || /^https?:/i.test(v)) return '';
+  v = v.replace(/[\w.+-]+@[\w.-]+/g, '').replace(/^[\s()\[\]]+|[\s()\[\]]+$/g, '').trim();
+  if (!v || /^(동아일보|한겨레|연합뉴스|소년조선일보|admin|편집부)$/i.test(v)) return '';
+  return /기자|특파원|논설|에디터|위원/.test(v) ? v : v + ' 기자';
+}
 export function parseRss(xml) {
   return [...xml.matchAll(/<item[\s>][\s\S]*?<\/item>/gi)].map(([x]) => {
     const raw = tag(x, 'description') || tag(x, 'content:encoded');
     const img = (x.match(/<(?:enclosure|media:content|media:thumbnail)[^>]+url=["']([^"']+)["']/i) || raw.match(/<img[^>]+src=["']([^"']+)["']/i) || [])[1];
+    const by = tag(x, 'dc:creator') || tag(x, 'author') || tag(x, 'byline');
     const time = Date.parse(tag(x, 'pubDate') || tag(x, 'dc:date'));
-    return { title: tag(x, 'title'), link: tag(x, 'link'), summary: raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 700), img: img || null, time: isNaN(time) ? 0 : time };
+    return { title: tag(x, 'title'), link: tag(x, 'link'), summary: raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 700), by: cleanBy(by), img: img || null, time: isNaN(time) ? 0 : time };
   }).filter(i => i.title && i.link);
 }
 export async function loadFeed(url) {

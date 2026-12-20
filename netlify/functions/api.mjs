@@ -55,9 +55,15 @@ export default async (req) => {
       } catch (e) { return '실패: ' + e.message; }
     };
     const m = process.env.TEXT_MODEL;
+    let imgModels;
+    try {
+      const L = await fetch(G.replace(/models\/$/, 'models') + '?pageSize=200', { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY }, signal: AbortSignal.timeout(30000) }).then(r => r.json());
+      const names = (L.models || []).map(x => x.name.replace('models/', '')).filter(n => /image/i.test(n));
+      imgModels = { IMAGE_MODEL는_목록에_있나: names.includes(process.env.IMAGE_MODEL) ? '예' : '아니오(이 ID는 쓸 수 없어요)', 이_키로_쓸_수_있는_이미지_모델: names };
+    } catch (e) { imgModels = '목록 조회 실패: ' + e.message; }
     const rss = {};
     for (const [sec, us] of Object.entries(parseFeeds())) for (const f of us) rss[sec + ' ' + f] = await loadFeed(f).then(a => `성공(${a.length}건, 최신: ${a[0]?.title?.slice(0, 30) || '-'})`).catch(e => '실패: ' + e.message);
-    return json({ TEXT_MODEL: m, 글만: await t(m, {}), IMAGE_MODEL: process.env.IMAGE_MODEL, RSS: rss });
+    return json({ TEXT_MODEL: m, 글만: await t(m, {}), IMAGE_MODEL: process.env.IMAGE_MODEL, 이미지모델확인: imgModels, RSS: rss });
   }
   if (p === 'admin/generate') {
     const gd = b.date || kst();
@@ -66,9 +72,9 @@ export default async (req) => {
         status = CASE WHEN jsonb_typeof(issues.data->'articles') IS NULL THEN 'generating' ELSE issues.status END,
         data = CASE WHEN jsonb_typeof(issues.data->'articles') IS NULL THEN '{"attempts":0}'::jsonb ELSE issues.data END,
         updated_at = now()`;
-    const tr = await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': key }, body: JSON.stringify({ date: gd, force: true }) }).catch(e => ({ ok: false, status: e.message }));
+    const tr = await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': key }, body: JSON.stringify({ date: gd, force: true, parts: Array.isArray(b.parts) ? b.parts : undefined }) }).catch(e => ({ ok: false, status: e.message }));
     if (!tr.ok) await sql`UPDATE issues SET status='failed', data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${'생성 함수를 시작하지 못했어요(' + tr.status + ')'}::text) WHERE date=${gd} AND status='generating'`;
-    return json({ ok: 1, msg: '만드는 중이에요. 2~3분 뒤 새로고침하세요' });
+    return json({ ok: 1, msg: b.parts?.length ? '선택한 부분만 새로 만드는 중이에요. 2~3분 뒤 \'불러오기\'를 눌러 확인하세요' : '만드는 중이에요. 2~3분 뒤 새로고침하세요' });
   }
   return json({ error: 'not found' }, 404);
 };
