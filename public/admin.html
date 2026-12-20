@@ -1,6 +1,6 @@
 <!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>교사 화면</title><link rel="stylesheet" href="style.css"></head><body>
 <div class="bar"><a href="/">← 신문 보기</a></div>
-<div class="bar"><input id="pw" type="password" placeholder="교사 비밀번호"><input id="dt" type="date"><button onclick="ld()">불러오기</button><button onclick="gen()">초안 만들기</button><button onclick="sv()">수정 저장</button><button onclick="pub(0)">공개</button><button onclick="pub(1)">공개 취소</button></div>
+<div class="bar"><input id="pw" type="password" placeholder="교사 비밀번호"><input id="dt" type="date"><button onclick="ld()">불러오기</button><button onclick="gen()">초안 만들기</button><button onclick="tst()">모델 테스트</button><button onclick="sv()">수정 저장</button><button onclick="pub(0)">공개</button><button onclick="pub(1)">공개 취소</button></div>
 <p class="bar" id="st"></p><div class="bar"><textarea id="ed" style="width:210mm;max-width:100%;height:220px;font:12px monospace"></textarea></div><div id="app"></div>
 <script src="render.js"></script><script>
 const $=i=>document.getElementById(i);$('pw').value=sessionStorage.k||'';
@@ -11,5 +11,6 @@ if(!r.ok){$('st').textContent=j.error;return}$('dt').value=j.date;$('st').textCo
 const e=JSON.parse(JSON.stringify(j.data));if(e.idiom)e.idiom.img=e.idiom.img?'(그림 있음)':'';$('ed').value=JSON.stringify(e,null,1);$('app').innerHTML=render(j.data,j.date);window.cur=j.data}
 async function sv(){const d=JSON.parse($('ed').value);if(window.cur.idiom?.img&&d.idiom&&d.idiom.img==='(그림 있음)')d.idiom.img=window.cur.idiom.img;alert((await P('/api/admin/save',{date:$('dt').value,data:d})).error||'저장했어요');ld()}
 async function pub(u){alert((await P('/api/admin/publish',{date:$('dt').value,unpublish:u})).error||'완료');ld()}
+async function tst(){$('st').textContent='테스트 중…';const j=await P('/api/admin/test',{});$('st').textContent='';alert(JSON.stringify(j,null,1))}
 async function gen(){alert((await P('/api/admin/generate',{date:$('dt').value||undefined})).msg||'비밀번호를 확인하세요')}
 </script></body></html>

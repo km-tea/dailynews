@@ -45,6 +45,18 @@ export default async (req) => {
     if (!b.unpublish) { const x = await sql`SELECT 1 FROM issues WHERE date=${b.date} AND jsonb_typeof(data->'articles') IS NOT NULL`; if (!x[0]) return json({ error: '신문 내용이 아직 없어서 공개할 수 없어요' }, 400); }
     await sql`UPDATE issues SET status=${b.unpublish ? 'draft' : 'published'} WHERE date=${b.date}`; return json({ ok: 1 });
   }
+  if (p === 'admin/test') {
+    const G = 'https://generativelanguage.googleapis.com/v1beta/models/';
+    const t = async (m, extra) => {
+      try {
+        const r = await fetch(G + m + ':generateContent', { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ parts: [{ text: '한 단어로 인사해줘' }] }], ...extra }), signal: AbortSignal.timeout(60000) });
+        const j = await r.json();
+        return j.error ? '실패: ' + String(j.error.message).slice(0, 200) : '성공';
+      } catch (e) { return '실패: ' + e.message; }
+    };
+    const m = process.env.TEXT_MODEL;
+    return json({ TEXT_MODEL: m, 글만: await t(m, {}), 검색연결: await t(m, { tools: [{ google_search: {} }] }), IMAGE_MODEL: process.env.IMAGE_MODEL });
+  }
   if (p === 'admin/generate') {
     const gd = b.date || kst();
     await sql`INSERT INTO issues(date,status,data) VALUES(${gd},'generating','{"attempts":0}'::jsonb)
