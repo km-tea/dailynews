@@ -58,6 +58,27 @@ async function bookCandidates() {
 }
 const cleanTitle = t => String(t).replace(/\s+-\s+.*$/, '').trim();
 const cleanAuthor = a => String(a || '').replace(/\s*\([^)]*\)/g, '').replace(/\s+(저|지음|글|그림)$/, '').replace(/\s+/g, ' ').trim();
+// AI가 말한 책이 실제로 있는지 예스24 검색(없으면 카카오 책 검색)으로 확인하고, 실제 책 정보(제목·저자·표지·링크·설명)를 돌려줍니다. 못 찾으면 null.
+async function verifyBook(title, author) {
+  const q = nz(cleanTitle(title));
+  if (q.length < 2) return null;
+  const a0 = nz(cleanAuthor(author).split(/[,·&]/)[0]);
+  const okTitle = t => { const x = nz(cleanTitle(t)); return x.length >= 2 && (x === q || (Math.min(x.length, q.length) >= 4 && (x.startsWith(q) || q.startsWith(x)))); };
+  const okAuthor = au => !a0 || nz(cleanAuthor(au)).includes(a0.slice(0, 3));
+  if (process.env.YES24_API_KEY) {
+    try {
+      const items = (await y24(`goods/itemList?query=${encodeURIComponent(title)}&category=BOOK&pageSize=10`)).items || [];
+      const b = items.find(x => okTitle(x.title) && okAuthor(x.author) && x.adultYn !== 'Y');
+      if (b) return { title: cleanTitle(b.title), author: cleanAuthor(b.author), publisher: b.publisher, cover: b.cover, link: b.link, description: b.contentDetail?.bookIntroduction || b.contentDetail?.bookSummary || '', source: 'yes24' };
+    } catch (e) { console.error('예스24 책 검색 실패:', e.message); }
+  }
+  if (process.env.KAKAO_REST_KEY) {
+    const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=10&query=' + encodeURIComponent(title), { headers: { Authorization: 'KakaoAK ' + process.env.KAKAO_REST_KEY } }).then(r => r.json()).catch(() => ({}));
+    const b = (k.documents || []).find(x => okTitle(x.title) && okAuthor((x.authors || []).join(', ')));
+    if (b) return { title: cleanTitle(b.title), author: (b.authors || []).join(', '), publisher: b.publisher, cover: b.thumbnail, link: b.url, description: b.contents || '', source: 'kakao' };
+  }
+  return null;
+}
 const SL = ['과학', '경제', '스포츠', '문화', '국제', '사회'];
 const BAD = /사망|숨져|숨진|살해|살인|총격|테러|폭격|참사|성폭|성추행|학대|마약|자살|시신|폭행|흉기|도박|음주운전|전사|공습/; // 어린이 신문에 맞지 않는 제목은 건너뜁니다
 const DAY = 864e5;
@@ -165,10 +186,6 @@ export default async (req) => {
     if (chosen) {
       spec.push('"book":{"intro"}');
       rules.push(`book.intro: 아래 [책] 정보를 바탕으로, 초등학교 6학년이 읽고 싶어지도록 3문장으로 소개하세요. 책 정보에 없는 줄거리나 사실은 지어내지 마세요.`);
-    } else {
-      spec.push('"book":{}');
-      const seeds = ['우정', '성장', '환경', '과학', '역사', '가족', '모험', '진로', '사회 문제', '상상력'];
-      rules.push(`book은 서점에서 인기 있는 청소년 베스트셀러 도서이거나 최근 2년 안에 나온 청소년 문학 신작 중에서, 초등학교 6학년이 읽어도 좋은 책 1권(title, author, intro 3문장). 이번에는 '${seeds[Math.floor(Math.random() * seeds.length)]}'과 관련된 책을 우선 고려하세요. 실제로 출간된 책만 쓰고 확실하지 않으면 다른 책을 고르세요. 아래 책은 이미 소개했으니 절대 반복하지 마세요: ${usedBooks || '없음'}.`);
     }
   }
   if (want('extra')) {
@@ -185,7 +202,7 @@ ${rules.join('\n')}
 설명 없이 JSON만 출력: {${spec.join(',')}}` + (src ? '\n\n' + src : ''));
   if (slots.length && (r.articles || []).length < slots.length) throw new Error('모델이 기사를 모자라게 돌려줬어요');
   if (want('idiom') && !(Array.isArray(r.idioms) && r.idioms.length >= 2)) throw new Error('모델 응답에 사자성어 2개가 없어요');
-  if (want('book') && !(r.book?.intro && (chosen || r.book.title))) throw new Error('모델 응답에 책 정보가 없어요');
+  if (want('book') && chosen && !r.book?.intro) throw new Error('모델 응답에 책 소개가 없어요');
   for (const k of ['quiz', 'extra']) if (want(k) && !r[k]) throw new Error('모델 응답에 ' + k + ' 가 없어요');
   await stage('글 작성 완료');
 
@@ -207,14 +224,25 @@ ${rules.join('\n')}
     if (chosen) {
       d.book = { title: cleanTitle(chosen.title), author: cleanAuthor(chosen.author), publisher: chosen.publisher, intro: r.book.intro, cover: chosen.cover, link: chosen.link, kind: chosen.kind, source: 'yes24' };
     } else {
-      d.book = r.book;
-      if (usedKeys.has(nz(d.book.title))) d.book.repeated = true; // 이미 소개한 책
-      if (process.env.KAKAO_REST_KEY) {
-        const k = await fetch('https://dapi.kakao.com/v3/search/book?target=title&size=5&query=' + encodeURIComponent(d.book.title),
-          { headers: { Authorization: 'KakaoAK ' + process.env.KAKAO_REST_KEY } }).then(r => r.json()).catch(() => ({}));
-        const b = (k.documents || []).find(x => nz(x.title).includes(nz(d.book.title)) || nz(d.book.title).includes(nz(x.title)));
-        if (b) Object.assign(d.book, { cover: b.thumbnail, link: b.url, title: b.title, author: (b.authors || []).join(', ') });
-        else d.book.unverified = true; // 검색에서 못 찾음 → 교사 확인 필요
+      // 목록 API를 쓸 수 없을 때: AI가 후보를 말하고, 실제로 있는 책만 검색으로 확인해서 씁니다(없는 책은 절대 쓰지 않아요).
+      try {
+        if (!process.env.YES24_API_KEY && !process.env.KAKAO_REST_KEY) throw new Error('책 정보를 확인할 YES24_API_KEY 또는 KAKAO_REST_KEY가 없어서, 실제로 있는 책인지 보장할 수 없어 책을 넣지 않았어요');
+        const seeds = ['우정', '성장', '환경', '과학', '역사', '가족', '모험', '진로', '사회 문제', '상상력'];
+        const j = await askJson(`초등학교 6학년이 읽어도 좋은 청소년 도서 후보 8권을 말해 주세요. 서점에서 인기 있는 청소년 베스트셀러이거나 최근 2년 안에 나온 청소년 문학 신작이면 좋아요. 이번에는 '${seeds[Math.floor(Math.random() * seeds.length)]}'과 관련된 책을 우선 고려하세요. 실제로 출간된 책만 쓰고, 확실하지 않으면 널리 알려진 책을 쓰세요. 이미 소개한 책은 빼세요: ${usedBooks || '없음'}.
+설명 없이 JSON만 출력: {"books":[{"title","author"}]}`);
+        let found = null;
+        for (const c of (j.books || []).slice(0, 8)) {
+          if (!c?.title || usedKeys.has(nz(cleanTitle(c.title)))) continue;
+          const v = await verifyBook(c.title, c.author);
+          if (v && v.description.length > 20 && !usedKeys.has(nz(v.title))) { found = v; break; }
+        }
+        if (!found) throw new Error('AI가 말한 책 중 실제로 확인된 책이 없어서 책을 넣지 않았어요. 다시 만들기를 눌러 보세요');
+        const x = await askJson(`아래 [책] 정보를 바탕으로, 초등학교 6학년이 읽고 싶어지도록 3문장으로 소개하세요. 책 정보에 없는 줄거리나 사실은 지어내지 마세요.\n설명 없이 JSON만 출력: {"intro"}\n\n[책] 제목: ${found.title}\n지은이: ${found.author}\n출판사: ${found.publisher}\n설명: ${String(found.description).slice(0, 500)}`);
+        d.book = { title: found.title, author: found.author, publisher: found.publisher, intro: x.intro, cover: found.cover, link: found.link, kind: '', source: found.source };
+        delete d.bookError;
+      } catch (e) {
+        if (parts) throw e; // 책만 다시 만들 때: 실패 이유를 보여 주고 기존 책은 그대로 둡니다
+        delete d.book; d.bookError = String(e.message).slice(0, 200); // 전체 생성 중: 신문은 책 없이 저장
       }
     }
   }
