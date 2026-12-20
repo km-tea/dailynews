@@ -20,10 +20,10 @@ export default async (req) => {
   const ok = process.env.ADMIN_PASSWORD && (req.headers.get('x-key') || '').trim() === process.env.ADMIN_PASSWORD.trim();
   if (!ok) {
     console.error('x-key 불일치');
-    await sql`UPDATE issues SET status='failed', data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error','x-key 불일치: ADMIN_PASSWORD 값(앞뒤 공백 등)을 확인하세요') WHERE date=${date} AND status='generating'`.catch(() => {});
+    await sql`UPDATE issues SET status='failed', data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error','x-key 불일치: ADMIN_PASSWORD 값(앞뒤 공백 등)을 확인하세요'::text) WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
     return;
   }
-  const stage = s => sql`UPDATE issues SET data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('stage', ${s}), updated_at=now() WHERE date=${date} AND status='generating'`.catch(() => {});
+  const stage = s => sql`UPDATE issues SET data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('stage', ${s}::text), updated_at=now() WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
   try {
   await init();
   const old = await sql`SELECT status FROM issues WHERE date=${date}`;
@@ -64,6 +64,6 @@ quiz: nonsense{q,a} 1개, vocab{q,hint(초성),a} 1개(오늘 기사에 나온 �
     ON CONFLICT(date) DO UPDATE SET status=${st}, data=EXCLUDED.data, updated_at=now()`;
   } catch (e) {
     console.error(e);
-    await sql`UPDATE issues SET status='failed', updated_at=now(), data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${String(e.message).slice(0, 300)}) WHERE date=${date} AND status='generating'`.catch(() => {});
+    await sql`UPDATE issues SET status='failed', updated_at=now(), data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${String(e.message).slice(0, 300)}::text) WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
   }
 };

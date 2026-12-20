@@ -19,7 +19,7 @@ export default async (req) => {
       RETURNING date`;
     if (c.length) {
       const tr = await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': process.env.ADMIN_PASSWORD || '' }, body: JSON.stringify({ date: t, force: true }) }).catch(e => ({ ok: false, status: e.message }));
-      if (!tr.ok) await sql`UPDATE issues SET status='failed', data=data || jsonb_build_object('error', ${'생성 함수를 시작하지 못했어요(' + tr.status + ')'}) WHERE date=${t}`;
+      if (!tr.ok) await sql`UPDATE issues SET status='failed', data=data || jsonb_build_object('error', ${'생성 함수를 시작하지 못했어요(' + tr.status + ')'}::text) WHERE date=${t}`;
     }
     const st = await sql`SELECT status, data->>'attempts' AS n FROM issues WHERE date=${t}`;
     const gaveUp = Number(st[0]?.n || 0) >= 3 && st[0]?.status !== 'generating';
