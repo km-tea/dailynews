@@ -8,7 +8,23 @@ export async function init() {
 
 // ---- RSS (검색 연결을 쓸 수 없을 때의 대체 경로) ----
 // RSS_FEEDS 형식: 줄바꿈 또는 쉼표로 구분, 한 줄에 `섹션=주소`. 섹션은 과학·문화·사회·경제, 그리고 분야 구분이 없는 어린이 신문용 `어린이`(빈 칸 채우기용). 같은 섹션을 여러 줄 써도 됩니다.
-export function parseFeeds(s = process.env.RSS_FEEDS || '') {
+// RSS_FEEDS를 입력하지 않으면 아래 기본 주소를 씁니다. 안 되는 주소는 건너뛰므로 일부가 막혀도 괜찮습니다.
+export const DEFAULT_FEEDS = `
+과학=https://rss.donga.com/science.xml
+과학=https://www.hani.co.kr/rss/science/
+문화=https://rss.donga.com/culture.xml
+문화=https://www.hani.co.kr/rss/culture/
+문화=https://www.yna.co.kr/rss/culture.xml
+사회=https://rss.donga.com/national.xml
+사회=https://www.hani.co.kr/rss/society/
+사회=https://www.yna.co.kr/rss/society.xml
+경제=https://rss.donga.com/economy.xml
+경제=https://www.hani.co.kr/rss/economy/
+경제=https://www.yna.co.kr/rss/economy.xml
+어린이=http://myhome.chosun.com/rss/kid_section_rss.xml
+어린이=http://rss.donga.com/child.xml
+`;
+export function parseFeeds(s = process.env.RSS_FEEDS || DEFAULT_FEEDS) {
   const f = { 과학: [], 문화: [], 사회: [], 경제: [], 어린이: [] };
   for (const t of s.split(/[\s,]+/)) {
     const m = t.match(/^(과학|문화|사회|경제|어린이)=(https?:\/\/.+)$/);

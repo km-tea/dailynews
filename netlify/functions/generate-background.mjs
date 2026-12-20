@@ -11,7 +11,7 @@ async function og(url) {
     const m = p => (h.match(new RegExp('<meta[^>]+(?:property|name)=["\']' + p + '["\'][^>]*content=["\']([^"\']+)["\']', 'i')) ||
       h.match(new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']' + p + '["\']', 'i')) || [])[1];
     const img = m('og:image');
-    return { url: r.url, img: img && new URL(img, r.url).href, site: m('og:site_name') };
+    return { url: r.url, img: img && new URL(img, r.url).href, site: m('og:site_name'), desc: (m('og:description') || m('description') || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'") };
   } catch { return {}; }
 }
 export default async (req) => {
@@ -44,7 +44,7 @@ quiz: nonsense{q,a} 1개, vocab{q,hint(초성),a} 1개(오늘 기사에 나온 �
     const cache = {};
     const pool = sec => cache[sec] ||= Promise.all(feeds[sec].map(u => loadFeed(u).catch(e => (console.error(e.message), [])))).then(r => r.flat());
     const pick = async sec => {
-      const fresh = (await pool(sec)).filter(i => !seen.has(i.link) && i.summary.length > 30).sort((x, y) => y.time - x.time);
+      const fresh = (await pool(sec)).filter(i => !seen.has(i.link) ).sort((x, y) => y.time - x.time);
       const day = fresh.filter(i => Date.now() - i.time < 3 * 864e5);
       const c = (day.length ? day : fresh).slice(0, 3); // 상위 3개 중 무작위 → 여러 사이트가 섞이도록
       return c[Math.floor(Math.random() * c.length)];
@@ -56,12 +56,16 @@ quiz: nonsense{q,a} 1개, vocab{q,hint(초성),a} 1개(오늘 기사에 나온 �
       let it = await pick(sec), label = sec;
       if (!it) { it = await pick(alt[sec]); label = alt[sec]; }
       if (!it) { it = await pick('어린이'); label = sec; }
-      if (it) { it.sec = label; seen.add(it.link); items.push(it); }
+      if (it) {
+        if (it.summary.length < 60) { const o = await og(it.link); if (o.desc && o.desc.length > it.summary.length) it.summary = o.desc.slice(0, 700); if (!it.img && o.img) it.img = o.img; }
+        it.sec = label; seen.add(it.link); items.push(it);
+      }
     }
+    items = items.filter(i => i.summary.length >= 30);
     if (items.length < 4) throw new Error(`RSS에서 쓸 수 있는 기사가 ${items.length}개뿐이에요. RSS_FEEDS 주소를 확인하세요`);
     const src = items.map((a, i) => `[${i}] 섹션:${a.sec}\n제목: ${a.title}\n요약: ${a.summary}`).join('\n\n');
     t = txt(await call(process.env.TEXT_MODEL, { contents: [{ parts: [{ text: `오늘은 ${date}입니다. 아래 4개의 뉴스 기사(제목·요약)를 초등 6학년이 이해할 수 있는 어린이신문 기사로 다시 쓰세요.
-규칙: articles[i]는 [i]번 기사를 다룹니다(순서 유지, section은 표시된 섹션. 어린이용 기사라 문체가 이미 쉬워도 6학년 눈높이로 다듬기). 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. concept(개념 설명)에는 일반적인 배경지식을 써도 됩니다. url은 비워 두세요.
+규칙: articles[i]는 [i]번 기사를 다룹니다(순서 유지, section은 표시된 섹션). 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. concept(개념 설명)에는 일반적인 배경지식을 써도 됩니다. url은 비워 두세요.
 ` + common + `
 
 ` + src }] }] }));
