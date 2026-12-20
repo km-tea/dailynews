@@ -1,7 +1,7 @@
 import { sql, init, kst } from './lib.mjs';
 const G = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const call = (m, b) => fetch(G + m + ':generateContent', { method: 'POST',
-  headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(b) }).then(r => r.json()).then(j => { if (j.error) throw new Error(j.error.message); return j; });
+  headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(b), signal: AbortSignal.timeout(300000) }).then(r => r.json()).then(j => { if (j.error) throw new Error(j.error.message); return j; });
 const txt = j => (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
 async function og(url) {
   try {
@@ -15,13 +15,20 @@ async function og(url) {
   } catch { return {}; }
 }
 export default async (req) => {
-  if (!process.env.ADMIN_PASSWORD || req.headers.get('x-key') !== process.env.ADMIN_PASSWORD) { console.error('x-key 불일치 또는 ADMIN_PASSWORD 없음'); return; }
   const body = await req.json().catch(() => ({}));
   const date = body.date || kst();
+  const ok = process.env.ADMIN_PASSWORD && (req.headers.get('x-key') || '').trim() === process.env.ADMIN_PASSWORD.trim();
+  if (!ok) {
+    console.error('x-key 불일치');
+    await sql`UPDATE issues SET status='failed', data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error','x-key 불일치: ADMIN_PASSWORD 값(앞뒤 공백 등)을 확인하세요') WHERE date=${date} AND status='generating'`.catch(() => {});
+    return;
+  }
+  const stage = s => sql`UPDATE issues SET data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('stage', ${s}), updated_at=now() WHERE date=${date} AND status='generating'`.catch(() => {});
   try {
   await init();
   const old = await sql`SELECT status FROM issues WHERE date=${date}`;
   if (old[0] && !body.force) return;
+  await stage('함수 시작');
   const prompt = `오늘은 ${date}입니다. 구글 검색으로 최근 2일 안의 한국어 뉴스를 찾아 초등 6학년이 이해할 수 있는 어린이신문을 만드세요.
 규칙: 기사 4개. articles[0],[1]의 section은 "과학" 또는 "문화", articles[2],[3]은 "사회" 또는 "경제". 매일 주제는 겹치지 않게. 검색에서 실제로 확인한 사실만 쓰고 모르는 숫자는 쓰지 마세요. url은 검색에서 본 실제 기사 주소만 쓰세요.
 기사마다 body(문단 3~4개, 쉬운 말), concept(개념 설명), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우세요.
@@ -33,6 +40,7 @@ quiz: nonsense{q,a} 1개, vocab{q,hint(초성),a} 1개(오늘 기사에 나온 �
   const m = t.match(/\{[\s\S]*\}/);
   if (!m) throw new Error('모델이 JSON을 돌려주지 않았어요: ' + t.slice(0, 200));
   const d = JSON.parse(m[0]);
+  await stage('기사 작성 완료');
   await Promise.all(d.articles.map(async a => {
     const o = await og(a.url);
     a.img = o.img || null; a.site = o.site || ''; a.link = o.url || a.url; a.verified = !!o.url;
@@ -43,6 +51,7 @@ quiz: nonsense{q,a} 1개, vocab{q,hint(초성),a} 1개(오늘 기사에 나온 �
     const b = k.documents?.[0];
     if (b) Object.assign(d.book, { cover: b.thumbnail, link: b.url, title: b.title, author: (b.authors || []).join(', ') });
   }
+  await stage('사진·표지 확인 완료');
   try {
     const ip = `따뜻한 수채화풍 4컷 만화. 2x2 네 칸. 글자, 말풍선, 숫자, 간판 글씨는 절대 넣지 않음. 사자성어 '${d.idiom.word}'의 이야기: ` +
       d.idiom.scenes.map((s, i) => `${i + 1}컷 ${s}`).join(' / ');

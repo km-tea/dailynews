@@ -28,7 +28,7 @@ export default async (req) => {
   }
   if (p === 'health') {
     const e = process.env, t = kst();
-    const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, updated_at FROM issues WHERE date=${t}`;
+    const r = await sql`SELECT status, data->>'attempts' AS attempts, data->>'error' AS error, data->>'stage' AS stage, updated_at FROM issues WHERE date=${t}`;
     return json({ today: t, env: Object.fromEntries(['DATABASE_URL', 'GEMINI_API_KEY', 'TEXT_MODEL', 'IMAGE_MODEL', 'ADMIN_PASSWORD', 'KAKAO_REST_KEY'].map(k => [k, !!e[k]])), issue: r[0] || null });
   }
   if (p === 'list') return json(await sql`SELECT date FROM issues WHERE status='published' ORDER BY date DESC LIMIT 60`);
