@@ -85,7 +85,7 @@ export default async (req) => {
         updated_at = now()`;
     const tr = await fetch(u.origin + '/.netlify/functions/generate-background', { method: 'POST', headers: { 'x-key': key }, body: JSON.stringify({ date: gd, force: true, parts: Array.isArray(b.parts) ? b.parts : undefined }) }).catch(e => ({ ok: false, status: e.message }));
     if (!tr.ok) await sql`UPDATE issues SET status='failed', data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('error', ${'생성 함수를 시작하지 못했어요(' + tr.status + ')'}::text) WHERE date=${gd} AND status='generating'`;
-    return json({ ok: 1, msg: b.parts?.length ? '선택한 부분만 새로 만드는 중이에요. 2~3분 뒤 \'불러오기\'를 눌러 확인하세요' : '만드는 중이에요. 2~3분 뒤 새로고침하세요' });
+    return json({ ok: 1, msg: b.parts?.length ? '선택한 부분만 새로 만드는 중이에요. 무료 한도 보호로 요청 사이에 쉬어서 4~6분 걸려요. 끝나면 이 화면에 자동으로 나타나요' : '만드는 중이에요. 무료 한도 보호로 4~6분 걸려요. 잠시 뒤 새로고침하세요' });
   }
   return json({ error: 'not found' }, 404);
 };

@@ -1,7 +1,34 @@
 import { sql, init, kst, parseFeeds, loadFeed, cleanBy } from './lib.mjs';
 const G = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const call = (m, b) => fetch(G + m + ':generateContent', { method: 'POST',
-  headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(b), signal: AbortSignal.timeout(300000) }).then(r => r.json()).then(j => { if (j.error) throw new Error(j.error.message); return j; });
+  headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(b), signal: AbortSignal.timeout(300000) }).then(r => r.json()).then(j => { if (j.error) { const e = new Error(j.error.message); e.code = j.error.code; e.status = j.error.status; throw e; } return j; });
+// ---- 무료 한도 보호: 요청 사이에 쉬고(CALL_GAP_SEC, 기본 60초), 한도 오류면 기다렸다 다시, 그래도 안 되면 낮은 버전 모델로 ----
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const GAP = () => Math.max(0, +(process.env.CALL_GAP_SEC ?? 60)) * 1000;
+const RUN = { last: 0, deadline: 0, fallback: null, note: async () => {} };
+const retryable = e => [429, 500, 503, 504].includes(e.code) || /RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE/i.test(e.status || '') || /quota|exceeded|overloaded|high demand|rate.?limit|timeout|aborted|fetch failed/i.test(String(e.message) + (e.name || ''));
+async function callSafe(body, gapMs) {
+  const wait = gapMs - (Date.now() - RUN.last); // 앞선 요청으로부터 간격 확보
+  if (RUN.last && wait > 0) { await RUN.note(`다음 요청까지 ${Math.ceil(wait / 1000)}초 쉬어요(무료 한도 보호)`); await sleep(wait); }
+  const primary = process.env.TEXT_MODEL;
+  const fallbacks = (process.env.TEXT_MODEL_FALLBACK || 'gemini-2.5-flash-lite,gemini-2.5-flash').split(',').map(x => x.trim()).filter(x => x && x !== primary);
+  let last;
+  const tries = RUN.fallback ? 1 : 3; // 이미 낮은 모델로 넘어간 적이 있으면 기본 모델은 한 번만 가볍게 시도
+  for (let n = 0; n < tries; n++) { // 기본 모델: 한도 오류면 65초 기다렸다 최대 3번
+    try { RUN.last = Date.now(); return await call(primary, body); }
+    catch (e) {
+      last = e; if (!retryable(e)) throw e;
+      const perDay = /per.?day|daily/i.test(e.message);
+      if (n === tries - 1 || perDay || Date.now() + 65000 > RUN.deadline) break; // 하루 한도거나 시간이 부족하면 바로 낮은 버전으로
+      await RUN.note(`한도 때문에 65초 기다렸다 다시 해요(${n + 1}/3)`); await sleep(65000);
+    }
+  }
+  for (const m of fallbacks) { // 낮은 버전 모델
+    try { await RUN.note(`${primary} 대신 ${m} 모델로 만들어요`); RUN.last = Date.now(); const j = await call(m, body); RUN.fallback = m; return j; }
+    catch (e) { last = e; if (!retryable(e)) continue; }
+  }
+  throw new Error('AI 호출 한도 때문에 만들지 못했어요(' + String(last.message).slice(0, 120) + '). 잠시 뒤 다시 시도해 주세요');
+}
 const txt = j => (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
 async function og(url) {
   try {
@@ -11,7 +38,11 @@ async function og(url) {
     const m = p => (h.match(new RegExp('<meta[^>]+(?:property|name)=["\']' + p + '["\'][^>]*content=["\']([^"\']+)["\']', 'i')) ||
       h.match(new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']' + p + '["\']', 'i')) || [])[1];
     const img = m('og:image');
-    return { url: r.url, img: img && new URL(img, r.url).href, site: m('og:site_name'), author: m('author') || m('article:author') || m('dable:author'), desc: (m('og:description') || m('description') || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'") };
+    const dec = t => t.replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const region = (h.match(/<article[\s\S]*?<\/article>/i) || [h.replace(/<(script|style|nav|footer|header|aside)[\s\S]*?<\/\1>/gi, ' ')])[0];
+    const text = [...region.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)].map(x => dec(x[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim())
+      .filter(t => t.length >= 25 && !/무단\s*전재|재배포|저작권|Copyright|구독|댓글|광고|@[\w.-]+\.|ⓒ|All rights/i.test(t)).join(' ');
+    return { url: r.url, text: text.slice(0, 2500), textLen: text.length, img: img && new URL(img, r.url).href, site: m('og:site_name'), author: m('author') || m('article:author') || m('dable:author'), desc: (m('og:description') || m('description') || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'") };
   } catch { return {}; }
 }
 // Gemini 응답을 JSON으로 읽습니다. JSON 모드로 요청하고, 형식이 깨졌으면 이유를 알려 주며 최대 3번까지 다시 요청합니다.
@@ -25,7 +56,7 @@ async function askJson(prompt) {
   let last = '';
   for (let n = 0; n < 3; n++) {
     const text = prompt + '\n\n주의: 문자열 안에는 큰따옴표(")를 쓰지 말고 작은따옴표(\')를 쓰세요. 줄바꿈은 \\n으로 쓰고, 마지막 항목 뒤에 쉼표를 붙이지 마세요.' + (n ? `\n(이전 응답이 올바른 JSON이 아니었어요: ${last}. 같은 내용을 올바른 JSON으로 다시 출력하세요.)` : '');
-    const t = txt(await call(process.env.TEXT_MODEL, { contents: [{ parts: [{ text }] }], generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 16000 } }));
+    const t = txt(await callSafe({ contents: [{ parts: [{ text }] }], generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 16000 } }, n ? 5000 : GAP()));
     try { return parseJson(t); } catch (e) { last = e.message.slice(0, 100); console.error('JSON 읽기 실패(' + (n + 1) + '/3):', last); }
   }
   throw new Error('모델이 올바른 JSON을 3번 모두 돌려주지 않았어요(' + last + '). 잠시 뒤 다시 시도해 주세요');
@@ -110,6 +141,7 @@ export default async (req) => {
     return;
   }
   const stage = s => sql`UPDATE issues SET data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('stage', ${s}::text), updated_at=now() WHERE date=${date} AND status='generating'`.catch(e => console.error('상태 기록 실패', e.message));
+  Object.assign(RUN, { last: 0, deadline: Date.now() + 13 * 60000, fallback: null, note: stage });
   let parts = null, hadPrev = false; // 부분 재생성: 'a0'~'a5'(기사), 'idiom', 'book', 'quiz', 'extra'
   try {
   await init();
@@ -166,13 +198,20 @@ export default async (req) => {
       return { ...w.i, hot: w.hot };
     };
     const alt = { 과학: '문화', 문화: '과학', 사회: '경제', 경제: '사회', 국제: '사회', 환경: '과학', 교육: '사회', 인공지능: '과학' };
+    // 제목만 있는 기사(속보·긴급 등)는 학생이 원문을 눌러도 알 수 있는 내용이 없으므로 뺍니다.
+    const distinct = (t, title) => String(t || '').replace(title, ' ').replace(/[\s\[\]()·,.…"'‘’“”-]+/g, ' ').trim().length;
     const usable = async (sec, label) => {
-      for (let n = 0; n < 4; n++) {
+      for (let n = 0; n < 8; n++) {
         const it = await pick(sec);
         if (!it) return null;
         seen.add(it.link);
-        if (it.summary.length < 60) { const o = await og(it.link); if (o.desc && o.desc.length > it.summary.length) it.summary = o.desc.slice(0, 700); if (!it.img && o.img) it.img = o.img; }
-        if (it.summary.length >= 30) { it.sec = label; return it; }
+        const o = await og(it.link);
+        const reachable = !!o.url, body = o.text || '', own = distinct(it.summary, it.title), desc = distinct(o.desc, it.title);
+        const real = body.length >= 300 || own >= 150 || desc >= 150 || (!reachable && own >= 100);
+        if (!real) { console.error(`본문이 거의 없어 건너뜀: ${it.title} (원문 ${body.length}자, 요약 ${own}자)`); continue; }
+        it.summary = (body.length >= 300 ? body : (own >= desc ? it.summary : o.desc)).slice(0, 1200);
+        if (!it.img && o.img) it.img = o.img;
+        it.og = o; it.sec = label; return it;
       }
       return null;
     };
@@ -188,7 +227,7 @@ export default async (req) => {
   // ---- 프롬프트: 기사(4개씩 나눠서)와 나머지 코너를 따로, 동시에 요청 ----
   const spec = [], rules = [];
   const titles = [...Array(NS).keys()].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
-  const artRule = n => `articles는 아래 [번호] 기사 ${n}개를 같은 순서로 다시 쓴 ${n}개 항목입니다(section은 표시된 섹션). 모든 기사는 초등학교 6학년이 이해할 수 있게 쓰세요. 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 스포츠는 경기 결과와 선수의 노력·기록 중심으로 쓰세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3개, 문단마다 2~3문장, 전체 400자 안팎의 쉬운 말), concept(개념 설명 2문장 이내), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요. 지침이 있는 섹션은 지침을 따르세요.`;
+  const artRule = n => `articles는 아래 [번호] 기사 ${n}개를 같은 순서로 다시 쓴 ${n}개 항목입니다(section은 표시된 섹션). 모든 기사는 초등학교 6학년이 이해할 수 있게 쓰세요. 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 스포츠는 경기 결과와 선수의 노력·기록 중심으로 쓰세요. 기사 사실은 제공된 제목·기사 내용에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3개, 문단마다 2~3문장, 전체 400자 안팎의 쉬운 말), concept(개념 설명 2문장 이내), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요. 지침이 있는 섹션은 지침을 따르세요.`;
   const artSpec = '"articles":[{"section","title","url","body":[],"concept","think","vocab":[]}]';
   if (want('idiom')) {
     spec.push('"idioms":[{"word","hanja","meaning"},{"word","hanja","meaning"}]');
@@ -219,10 +258,14 @@ export default async (req) => {
   const artSrc = sl => sl.map((s, n) => `[${n}] 섹션:${items[s].sec}${HINT[items[s].sec] ? ' (지침: ' + HINT[items[s].sec] + ')' : ''}\n제목: ${items[s].title}\n요약: ${items[s].summary}`).join('\n\n');
   const facts = [...Array(NS).keys()].map(i => items[i]?.summary || prev?.articles?.[i]?.body?.[0]).filter(Boolean).map((t, n) => `[기사 요약 ${n}] ${String(t).slice(0, 300)}`).join('\n');
   const bookSrc = chosen ? `[책] 제목: ${cleanTitle(chosen.title)}\n지은이: ${cleanAuthor(chosen.author)}\n출판사: ${chosen.publisher}\n분류: ${chosen.kind}\n설명: ${String(chosen.description).slice(0, 500)}` : '';
-  const [artRes, other] = await Promise.all([
-    Promise.all(chunks.map(sl => askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 기사를 씁니다.\n${artRule(sl.length)}\n설명 없이 JSON만 출력: {${artSpec}}\n\n${artSrc(sl)}`))),
-    spec.length ? askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.\n${rules.join('\n')}\n설명 없이 JSON만 출력: {${spec.join(',')}}` + (bookSrc ? '\n\n' + bookSrc : '') + (want('extra') ? '\n\n' + facts : '')) : {},
-  ]);
+  // 4개씩 1분 간격으로 차례로 요청합니다(무료 한도 보호). 마지막에 코너 요청.
+  const artRes = [];
+  for (const [k, sl] of chunks.entries()) {
+    await stage(`기사 쓰는 중 ${k + 1}/${chunks.length}`);
+    artRes.push(await askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 기사를 씁니다.\n${artRule(sl.length)}\n설명 없이 JSON만 출력: {${artSpec}}\n\n${artSrc(sl)}`));
+  }
+  if (spec.length) await stage('퀴즈·코너 만드는 중');
+  const other = spec.length ? await askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.\n${rules.join('\n')}\n설명 없이 JSON만 출력: {${spec.join(',')}}` + (bookSrc ? '\n\n' + bookSrc : '') + (want('extra') ? '\n\n' + facts : '')) : {};
   artRes.forEach((x, k) => { if ((x.articles || []).length < chunks[k].length) throw new Error('모델이 기사를 모자라게 돌려줬어요'); });
   const r = { ...other, articles: artRes.flatMap(x => x.articles) };
   if (want('idiom') && !(Array.isArray(r.idioms) && r.idioms.length >= 2)) throw new Error('모델 응답에 사자성어 2개가 없어요');
@@ -236,11 +279,12 @@ export default async (req) => {
   await Promise.all(slots.map(async (i, n) => {
     const a = r.articles[n], it = items[i];
     a.url = it.link; a.section = it.sec; a.want = it.want; a.hot = it.hot || '';
-    const o = await og(a.url);
+    const o = it.og?.url ? it.og : await og(a.url);
     a.img = o.img || it.img || null; a.site = o.site || host(a.url); a.link = o.url || a.url; a.reporter = cleanBy(it.by) || cleanBy(o.author) || ''; a.verified = true;
     d.articles[i] = a;
   }));
   d.via = 'RSS';
+  if (RUN.fallback) d.fallbackModel = RUN.fallback;
   if (want('quiz')) d.quiz = r.quiz;
   if (want('extra')) { d.extra = r.extra; d.extra.hangul = (d.extra.hangul || []).slice(0, 2); d.extra.ox = (d.extra.ox || []).filter(o => o && o.q).slice(0, 2); }
   if (want('idiom')) { d.idioms = r.idioms.slice(0, 2).map(x => ({ word: x.word, hanja: x.hanja, meaning: x.meaning })); delete d.idiom; }
