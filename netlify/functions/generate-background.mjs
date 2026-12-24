@@ -178,7 +178,7 @@ export default async (req) => {
     };
     for (const i of slots) {
       const a0 = prev?.articles?.[i];
-      const sec = a0?.want || (SL.includes(a0?.section) ? a0.section : SLV[i]); // 바꾸는 칸은 원래 섹션을 이어 받아요
+      const sec = v2 ? SL2[i] : (a0?.want || (SL.includes(a0?.section) ? a0.section : SLV[i])); // 4쪽 신문은 칸마다 섹션이 정해져 있고, 예전 3쪽 신문만 원래 섹션을 이어 받아요
       items[i] = await usable(sec, sec) || (alt[sec] && await usable(alt[sec], alt[sec])) || await usable('어린이', sec);
       if (!items[i]) throw new Error(`${sec} 기사로 쓸 새 RSS 기사를 찾지 못했어요. RSS_FEEDS 주소를 확인하세요`);
       items[i].want = sec;
@@ -188,7 +188,7 @@ export default async (req) => {
   // ---- 프롬프트: 기사(4개씩 나눠서)와 나머지 코너를 따로, 동시에 요청 ----
   const spec = [], rules = [];
   const titles = [...Array(NS).keys()].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
-  const artRule = n => `articles는 아래 [번호] 기사 ${n}개를 같은 순서로 다시 쓴 ${n}개 항목입니다(section은 표시된 섹션). 모든 기사는 초등학교 6학년이 이해할 수 있게 쓰세요. 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 스포츠는 경기 결과와 선수의 노력·기록 중심으로 쓰세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3~4개, 쉬운 말), concept(개념 설명), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요. 지침이 있는 섹션은 지침을 따르세요.`;
+  const artRule = n => `articles는 아래 [번호] 기사 ${n}개를 같은 순서로 다시 쓴 ${n}개 항목입니다(section은 표시된 섹션). 모든 기사는 초등학교 6학년이 이해할 수 있게 쓰세요. 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 스포츠는 경기 결과와 선수의 노력·기록 중심으로 쓰세요. 기사 사실은 제공된 제목·요약에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3개, 문단마다 2~3문장, 전체 400자 안팎의 쉬운 말), concept(개념 설명 2문장 이내), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요. 지침이 있는 섹션은 지침을 따르세요.`;
   const artSpec = '"articles":[{"section","title","url","body":[],"concept","think","vocab":[]}]';
   if (want('idiom')) {
     spec.push('"idioms":[{"word","hanja","meaning"},{"word","hanja","meaning"}]');
@@ -208,8 +208,8 @@ export default async (req) => {
     }
   }
   if (want('extra')) {
-    spec.push('"extra":{"english":{},"proverb":{},"hangul":[{},{}],"mission":{},"debate":{}}');
-    rules.push(`extra는 아래쪽 코너입니다. english{phrase(초등학생이 쓸 쉬운 영어 표현 1개),ko(뜻),example(짧은 영어 예문),exampleKo(예문 뜻)}, proverb{text(초등 수준 속담 1개),meaning(뜻 풀이),example(어떤 때 쓰는지 한 문장)}, hangul은 순우리말(한자어·외래어가 아닌 고유어) 2개 [{word,meaning(초등학생이 이해할 쉬운 뜻),example(초등학생이 쓸 만한 짧은 예문)}] — 예: 윤슬, 도담도담, 아람처럼 아름답고 쓰임새 있는 말, mission{text(오늘 하루 교실이나 집에서 실천할 쉽고 따뜻한 미션 1개)}, debate{q(친구와 이야기해 볼 질문 1개. 이번 신문 기사(${titles})와 관련 있으면 좋음)}. 사실이 불확실한 내용은 쓰지 마세요. 순우리말은 최근 쓴 것을 피하세요: ${usedHangul || '없음'}.` + (prev?.extra ? ` 이전과 다르게: ${prev.extra.english?.phrase} / ${prev.extra.proverb?.text}` : ''));
+    spec.push('"extra":{"english":{},"proverb":{},"hangul":[{},{}],"mission":{},"debate":{},"ox":[{},{}],"writing":{}}');
+    rules.push(`extra는 아래쪽 코너입니다. english{phrase(초등학생이 쓸 쉬운 영어 표현 1개),ko(뜻),example(짧은 영어 예문),exampleKo(예문 뜻)}, proverb{text(초등 수준 속담 1개),meaning(뜻 풀이),example(어떤 때 쓰는지 한 문장)}, hangul은 순우리말(한자어·외래어가 아닌 고유어) 2개 [{word,meaning(초등학생이 이해할 쉬운 뜻),example(초등학생이 쓸 만한 짧은 예문)}] — 예: 윤슬, 도담도담, 아람처럼 아름답고 쓰임새 있는 말, mission{text(오늘 하루 교실이나 집에서 실천할 쉽고 따뜻한 미션 1개)}, debate{q(친구와 이야기해 볼 질문 1개. 이번 신문 기사(${titles})와 관련 있으면 좋음)}. ox는 아래 [기사 요약]에 있는 사실로만 만든 OX 퀴즈 2개 [{q(한 문장),a('O' 또는 'X')}] — 하나는 O, 하나는 X가 되게 하고 요약에 없는 내용은 내지 마세요. writing{topic(오늘 하루의 일이나 생각을 쓰는 글쓰기 주제 1개),start(글을 시작하는 첫 문장 예시)}. 사실이 불확실한 내용은 쓰지 마세요. 순우리말은 최근 쓴 것을 피하세요: ${usedHangul || '없음'}.` + (prev?.extra ? ` 이전과 다르게: ${prev.extra.english?.phrase} / ${prev.extra.proverb?.text}` : ''));
   }
   if (want('quiz')) {
     spec.push('"quiz":{"nonsense":{},"vocab":{}}');
@@ -217,10 +217,11 @@ export default async (req) => {
   }
   const chunks = []; for (let k = 0; k < slots.length; k += 4) chunks.push(slots.slice(k, k + 4));
   const artSrc = sl => sl.map((s, n) => `[${n}] 섹션:${items[s].sec}${HINT[items[s].sec] ? ' (지침: ' + HINT[items[s].sec] + ')' : ''}\n제목: ${items[s].title}\n요약: ${items[s].summary}`).join('\n\n');
+  const facts = [...Array(NS).keys()].map(i => items[i]?.summary || prev?.articles?.[i]?.body?.[0]).filter(Boolean).map((t, n) => `[기사 요약 ${n}] ${String(t).slice(0, 300)}`).join('\n');
   const bookSrc = chosen ? `[책] 제목: ${cleanTitle(chosen.title)}\n지은이: ${cleanAuthor(chosen.author)}\n출판사: ${chosen.publisher}\n분류: ${chosen.kind}\n설명: ${String(chosen.description).slice(0, 500)}` : '';
   const [artRes, other] = await Promise.all([
     Promise.all(chunks.map(sl => askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 기사를 씁니다.\n${artRule(sl.length)}\n설명 없이 JSON만 출력: {${artSpec}}\n\n${artSrc(sl)}`))),
-    spec.length ? askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.\n${rules.join('\n')}\n설명 없이 JSON만 출력: {${spec.join(',')}}` + (bookSrc ? '\n\n' + bookSrc : '')) : {},
+    spec.length ? askJson(`오늘은 ${date}입니다. 초등 6학년이 읽는 어린이신문의 일부를 만듭니다.\n${rules.join('\n')}\n설명 없이 JSON만 출력: {${spec.join(',')}}` + (bookSrc ? '\n\n' + bookSrc : '') + (want('extra') ? '\n\n' + facts : '')) : {},
   ]);
   artRes.forEach((x, k) => { if ((x.articles || []).length < chunks[k].length) throw new Error('모델이 기사를 모자라게 돌려줬어요'); });
   const r = { ...other, articles: artRes.flatMap(x => x.articles) };
@@ -241,7 +242,7 @@ export default async (req) => {
   }));
   d.via = 'RSS';
   if (want('quiz')) d.quiz = r.quiz;
-  if (want('extra')) { d.extra = r.extra; d.extra.hangul = (d.extra.hangul || []).slice(0, 2); }
+  if (want('extra')) { d.extra = r.extra; d.extra.hangul = (d.extra.hangul || []).slice(0, 2); d.extra.ox = (d.extra.ox || []).filter(o => o && o.q).slice(0, 2); }
   if (want('idiom')) { d.idioms = r.idioms.slice(0, 2).map(x => ({ word: x.word, hanja: x.hanja, meaning: x.meaning })); delete d.idiom; }
   if (want('book')) {
     if (chosen) {

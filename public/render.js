@@ -55,6 +55,9 @@ function renderV2(d, date) {
   const quiz = q ? `<div class="box"><h3>🎯 오늘의 퀴즈</h3><p><b>Q1 넌센스</b> ${esc(q.nonsense.q)}</p><p><b>Q2 어휘</b> ${esc(q.vocab.q)} 힌트: <b>${esc(q.vocab.hint)}</b></p><div class="ans">정답: Q1 ${esc(q.nonsense.a)} · Q2 ${esc(q.vocab.a)}</div></div>` : '';
   const eng = x.english ? `<div class="grid2"><div class="box"><h3>🌏 오늘의 영어 한 마디</h3><p><b>${esc(e.phrase)}</b> · ${esc(e.ko)}</p><p>${esc(e.example)}<br><small>${esc(e.exampleKo)}</small></p></div><div class="box"><h3>📜 오늘의 속담</h3><p><b>${esc(p.text)}</b></p><p>${esc(p.meaning)}</p><p><small>${esc(p.example)}</small></p></div></div>` : '';
   const act = x.mission ? `<div class="grid2"><div class="box"><h3>🌱 오늘의 작은 실천</h3><p>${esc(x.mission?.text)}</p></div><div class="box"><h3>💬 친구와 이야기해 봐요</h3><p>${esc(x.debate?.q)}</p></div></div>` : '';
-  return pg(1, 0, quiz) + pg(2, 2, idiomBoxes(d)) + pg(3, 4, bookBox(d.book) + eng) + pg(4, 6, hangulBoxes(x) + act);
+  const ox = (x.ox || []).length ? `<div class="box"><h3>⭕❌ 오늘 신문 속 OX 퀴즈</h3>${x.ox.map((o, n) => `<p><b>${n + 1}.</b> ${esc(o.q)}</p>`).join('')}<div class="ans">정답: ${x.ox.map((o, n) => `${n + 1}번 ${esc(o.a)}`).join(' · ')}</div></div>` : '';
+  const wr = x.writing?.topic ? `<div class="box"><h3>✍️ 오늘의 글쓰기</h3><p><b>${esc(x.writing.topic)}</b></p><p><small>첫 문장 예시: ${esc(x.writing.start)}</small></p></div>` : '';
+  // 쪽마다 아래 코너의 양이 비슷하도록 나눠 담았어요(약 200~250px)
+  return pg(1, 0, quiz + ox) + pg(2, 2, idiomBoxes(d) + eng) + pg(3, 4, bookBox(d.book) + act) + pg(4, 6, hangulBoxes(x) + wr);
 }
 function render(d, date) { return (d.v || 0) >= 2 && d.articles[6] ? renderV2(d, date) : renderV1(d, date); }
