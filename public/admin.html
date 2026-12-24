@@ -29,9 +29,9 @@ async function gen(){
  await ld();
  const d=window.cur;
  if(!d||!d.articles){run();return}
- const miss=[4,5].filter(i=>!d.articles[i]).map(i=>`<label style="display:block"><input type="checkbox" class="rp" value="a${i}" onchange="if(this.checked)document.querySelector('.rp[value=quiz]').checked=true"> 3쪽 기사 추가 · ${['국제','사회'][i-4]} (새로 만들기)</label>`).join('');
+ const miss=(d.v>=2?[]:[4,5]).filter(i=>!d.articles[i]).map(i=>`<label style="display:block"><input type="checkbox" class="rp" value="a${i}" onchange="if(this.checked)document.querySelector('.rp[value=quiz]').checked=true"> 3쪽 기사 추가 · ${['국제','사회'][i-4]} (새로 만들기)</label>`).join('');
  const R=$('redo'),rows=d.articles.map((a,i)=>!a?'':`<label style="display:block"><input type="checkbox" class="rp" value="a${i}" onchange="if(this.checked)document.querySelector('.rp[value=quiz]').checked=true"> 기사 ${i+1} · [${esc(a.section)}] ${esc(a.title)} <small>(${esc(a.site||'')})</small></label>`).join('')+miss
- +`<label style="display:block"><input type="checkbox" class="rp" value="extra"> 3쪽 코너(영어 한 마디·속담·실천·이야기 나누기)${d.extra?'':' · 지금 없음'}</label>`
+ +`<label style="display:block"><input type="checkbox" class="rp" value="extra"> 아래쪽 코너(영어 한 마디·속담·순우리말·실천·이야기 나누기)${d.extra?'':' · 지금 없음'}</label>`
  +`<label style="display:block"><input type="checkbox" class="rp" value="idiom"> 사자성어 2개 · ${esc((d.idioms||[d.idiom]).filter(Boolean).map(x=>x.word).join(', '))}</label>`
  +`<label style="display:block"><input type="checkbox" class="rp" value="book"> 오늘의 책 · ${esc(d.book?.title||'')}</label>`
  +`<label style="display:block"><input type="checkbox" class="rp" value="quiz"> 퀴즈 <small>(기사를 바꾸면 어휘 퀴즈도 함께 새로 만들기를 권해요)</small></label>`;
