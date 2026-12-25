@@ -135,8 +135,23 @@ const HINT = {
 const BAD = /사망|숨져|숨진|살해|살인|총격|테러|폭격|참사|성폭|성추행|학대|마약|자살|시신|폭행|흉기|도박|음주운전|전사|공습/; // 어린이 신문에 맞지 않는 제목은 건너뜁니다
 const DAY = 864e5;
 const norm = u => String(u || '').replace(/[?#].*$/, '').replace(/\/$/, '');
+// 출처 이름: 어린이 신문과 일반 신문을 구분해서 적어요 (예: 어린이조선일보 / 조선일보)
+const SRC = [
+  [/(^|\.)kid\.chosun\.com|myhome\.chosun\.com\/kid|kids?\.chosun/, '어린이조선일보'], [/chosun\.com/, '조선일보'],
+  [/kids\.donga\.com/, '어린이동아'], [/science\.donga\.com/, '과학동아'], [/donga\.com/, '동아일보'],
+  [/econoi\.com/, '어린이경제신문'], [/sonyun|kidshankook/, '소년한국일보'], [/hani\.co\.kr/, '한겨레'], [/yna\.co\.kr|yonhapnews/, '연합뉴스'],
+  [/joongang|joins\.com/, '중앙일보'], [/khan\.co\.kr/, '경향신문'], [/hankookilbo/, '한국일보'], [/kbs\.co\.kr/, 'KBS'], [/mbc\.co\.kr|imbc/, 'MBC'], [/sbs\.co\.kr/, 'SBS'],
+];
+const srcName = (it, o, url) => {
+  const u = String(o?.url || url || '');
+  const hit = SRC.find(([re]) => re.test(u));
+  if (hit) return hit[1];
+  const n = o?.site || host(u);
+  return it?.kids && !/어린이|키즈|kid|소년/i.test(n) ? n + ' (어린이 기사)' : n;
+};
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const tok = t => new Set(String(t).match(/[가-힣A-Za-z0-9]{2,}/g) || []);
+const sameStory = (a, b) => { const A = tok(a), B = tok(b); let n = 0; for (const w of A) if (B.has(w)) n++; return n >= 3 && n / Math.min(A.size, B.size) >= 0.6; }; // 같은 소식인지(더 엄격)
 const similar = (a, b) => { const A = tok(a), B = tok(b); let n = 0; for (const w of A) if (B.has(w)) n++; return n >= 2 && n / Math.min(A.size, B.size) >= 0.4; };
 const nz = s => String(s || '').replace(/[\s·:,.!?'"「」『』()\-]/g, '');
 export default async (req) => {
@@ -168,7 +183,7 @@ export default async (req) => {
   const pastArts = recent.flatMap(r => r.data.articles).filter(Boolean);
   const seen = new Set(pastArts.map(a => norm(a.link || a.url)));
   const seenTitles = pastArts.flatMap(a => [a.srcTitle, a.title]).filter(Boolean); // 원래 기사 제목 + 아이들용 제목
-  const isRepeat = i => seen.has(norm(i.link)) || seenTitles.some(t => similar(i.title, t));
+  const isRepeat = i => seen.has(norm(i.link)) || seenTitles.some(t => sameStory(i.title, t));
   const usedIdioms = [...new Set(recent.flatMap(r => [...(r.data.idioms || []), r.data.idiom].map(x => x?.word)).filter(Boolean))].join(', ');
   const usedHangul = [...new Set(recent.flatMap(r => (r.data.extra?.hangul || []).map(x => x?.word)).filter(Boolean))].join(', ');
   const bookRows = await sql`SELECT data->'book'->>'title' AS t FROM issues WHERE date >= to_char(${date}::date - 365, 'YYYY-MM-DD') AND data->'book' IS NOT NULL`;
@@ -188,7 +203,7 @@ export default async (req) => {
     const raw = k => cache[k] ||= Promise.all((feeds[k] || []).map(u => loadFeed(u).catch(e => (console.error(e.message), [])))).then(r => r.flat().map(i => ({ ...i, host: host(i.link) })));
     const dedupe = l => [...new Map(l.map(i => [norm(i.link), i])).values()];
     const general = () => cache.__g ||= Promise.all(['과학', '문화', '사회', '경제', '스포츠', '국제', '종합', '어린이'].map(raw)).then(r => dedupe(r.flat()));
-    const hits = (re, i) => re.test(i.title) || ((i.summary.match(new RegExp(re.source, 'g')) || []).length >= 2);
+    const hits = (re, i) => re.test(i.title) || ((i.summary.match(new RegExp(re.source, 'g')) || []).length >= 3);
     // 환경·교육·인공지능: 전용 RSS + 모든 신문 기사 중 키워드에 맞는 기사 / 나머지 섹션: 이 3가지 주제는 뺍니다
     // 어린이 신문 기사: 그 분야 전용 주소 + 분야 구분 없는 어린이 신문 기사 중 키워드가 맞는 것
     const kidsPool = async sec => {
@@ -233,23 +248,47 @@ export default async (req) => {
       }
       return null;
     };
-    for (const i of slots) {
-      const a0 = prev?.articles?.[i];
-      const sec = v2 ? SL2[i] : (a0?.want || (SL.includes(a0?.section) ? a0.section : SLV[i])); // 4쪽 신문은 칸마다 섹션이 정해져 있고, 예전 3쪽 신문만 원래 섹션을 이어 받아요
-      // 우선순위: ①어린이 신문(그 분야) → ②일간지(그 분야) → ③비슷한 분야의 어린이 신문 → ④일간지 → ⑤분야 상관없이 어린이 신문 기사
-      const A = alt[sec];
-      items[i] = await usable(sec, sec, 'kids') || await usable(sec, sec, 'adult')
-        || (A && (await usable(A, A, 'kids') || await usable(A, A, 'adult')))
-        || await usable('어린이', sec, 'kidsAny');
-      if (!items[i]) throw new Error(`${sec} 기사로 쓸 새 RSS 기사를 찾지 못했어요. RSS_FEEDS 주소를 확인하세요`);
-      items[i].want = sec;
+    // 칸마다 후보를 몇 개 모은 뒤, AI가 '기사 전체가 그 분야 내용인지' 읽고 고릅니다(키워드만으로 고르지 않아요).
+    const secOf = i => v2 ? SL2[i] : ((a => a?.want || (SL.includes(a?.section) ? a.section : SLV[i]))(prev?.articles?.[i]));
+    const gather = async (sec, label, tier, n) => { const l = []; for (let k = 0; k < n; k++) { const it = await usable(sec, label, tier); if (!it) break; l.push(it); } return l; };
+    const FIELD = '환경(기후·오염·재활용·생태·동식물 보호·에너지), 과학(우주·생물·발명·연구), 경제(돈·물가·시장·투자·소비), 사회(안전·복지·이웃·제도·생활), 스포츠(경기·선수), 문화(예술·전시·공연·영화·책·전통), 교육(학교·학생·학습·교육 제도), 인공지능(AI·로봇·자율주행)';
+    const fit = async (jobs) => { // jobs: [{i, sec, list}] → 슬롯별로 맞는 후보 번호(없으면 -1)
+      const out = {};
+      jobs.forEach(j => { out[j.i] = j.list.length ? 0 : -1; });
+      const todo = jobs.filter(j => j.list.length > 1 || j.list.length === 1);
+      if (!todo.length) return out;
+      try {
+        const txt = todo.map(j => `슬롯 ${j.i} · 분야: ${j.sec}\n` + j.list.map((it, n) => `  (${n}) ${it.title}\n      ${String(it.summary).replace(/\s+/g, ' ').slice(0, 280)}`).join('\n')).join('\n\n');
+        const res = await askJson(`당신은 초등학생 신문의 편집장입니다. 슬롯마다 지정된 분야에 '기사 전체 내용이 자연스럽게 해당하는' 후보를 고르세요.\n분야 뜻: ${FIELD}\n규칙: 제목이나 일부 문장에만 분야 단어가 나오는 기사, 다른 분야 기사(예: 투자·돈 이야기)를 억지로 연결해야 하는 기사는 맞지 않습니다. 목록 앞쪽부터 보고 맞는 첫 번째 번호를 고르고, 맞는 후보가 없으면 -1.\n설명 없이 JSON만 출력: {"picks":[{"slot":0,"index":0}]}\n\n${txt}`);
+        for (const p of res.picks || []) { const j = todo.find(x => x.i === Number(p.slot)); if (j) out[j.i] = Number.isInteger(p.index) && p.index >= 0 && p.index < j.list.length ? p.index : -1; }
+      } catch (e) { console.error('분야 확인 실패, 순서대로 씁니다: ' + e.message); }
+      return out;
+    };
+    await stage('기사 후보 찾는 중');
+    const cands = {};
+    for (const i of slots) { const sec = secOf(i); cands[i] = [...await gather(sec, sec, 'kids', 2), ...await gather(sec, sec, 'adult', 3)]; }
+    await stage('기사가 분야에 맞는지 확인하는 중');
+    let r1 = await fit(slots.map(i => ({ i, sec: secOf(i), list: cands[i] })));
+    let left = [];
+    for (const i of slots) { if (r1[i] >= 0) { items[i] = cands[i][r1[i]]; items[i].want = secOf(i); } else left.push(i); }
+    if (left.length) { // 맞는 기사가 없으면 비슷한 분야 → 어린이 신문 아무 분야 순으로 다시 찾아요
+      const c2 = {};
+      for (const i of left) { const A = alt[secOf(i)]; c2[i] = A ? [...await gather(A, A, 'kids', 2), ...await gather(A, A, 'adult', 2)] : []; }
+      const r2 = await fit(left.map(i => ({ i, sec: alt[secOf(i)], list: c2[i] })));
+      const left2 = [];
+      for (const i of left) { if (r2[i] >= 0) { items[i] = c2[i][r2[i]]; items[i].want = secOf(i); } else left2.push(i); }
+      for (const i of left2) { // 마지막: 가장 가까운 후보를 쓰되 교사에게 알려요
+        const any = cands[i][0] || c2[i]?.[0] || await usable('어린이', secOf(i), 'kidsAny');
+        if (!any) throw new Error(`${secOf(i)} 기사로 쓸 새 RSS 기사를 찾지 못했어요. RSS_FEEDS 주소를 확인하세요`);
+        any.want = secOf(i); any.unfit = true; items[i] = any;
+      }
     }
   }
 
   // ---- 프롬프트: 기사(4개씩 나눠서)와 나머지 코너를 따로, 동시에 요청 ----
   const spec = [], rules = [];
   const titles = [...Array(NS).keys()].map(i => items[i]?.title || prev?.articles?.[i]?.title).filter(Boolean).join(' / ');
-  const artRule = n => `articles는 아래 [번호] 기사 ${n}개를 같은 순서로 다시 쓴 ${n}개 항목입니다(section은 표시된 섹션). 모든 기사는 초등학교 6학년이 이해할 수 있게 쓰세요. 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 스포츠는 경기 결과와 선수의 노력·기록 중심으로 쓰세요. 기사 사실은 제공된 제목·기사 내용에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3개, 문단마다 2~3문장, 전체 400자 안팎의 쉬운 말), concept(개념 설명 2문장 이내), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요. 지침이 있는 섹션은 지침을 따르세요.`;
+  const artRule = n => `articles는 아래 [번호] 기사 ${n}개를 같은 순서로 다시 쓴 ${n}개 항목입니다(section은 표시된 섹션). 모든 기사는 초등학교 6학년이 이해할 수 있게 쓰세요. 일반 신문 기사이므로 어려운 용어는 풀어 쓰고, 선정적이거나 무서운 내용(범죄 수법, 사고 현장 묘사, 정치 싸움 등)은 빼고 초등학생에게 알맞은 부분만 다루세요. 스포츠는 경기 결과와 선수의 노력·기록 중심으로 쓰세요. 기사 사실은 제공된 제목·기사 내용에 있는 내용만 쓰고, 없는 숫자·이름·날짜를 지어내지 마세요. 기사마다 body(문단 3개, 문단마다 2~3문장, 전체 400자 안팎의 쉬운 말), concept(개념 설명 2문장 이내), think(생각해 보기 질문 1개), vocab(핵심 어휘 4개 배열)을 채우고 url은 비워 두세요. 지침이 있는 섹션은 지침을 따르세요. 기사에 없는 내용을 섹션 주제(환경 등)와 억지로 연결해 지어내지 말고, 기사 내용 그대로를 쉽게 쓰세요.`;
   const artSpec = '"articles":[{"section","title","url","body":[],"concept","think","vocab":[]}]';
   if (want('idiom')) {
     spec.push('"idioms":[{"word","hanja","meaning"},{"word","hanja","meaning"}]');
@@ -302,7 +341,7 @@ export default async (req) => {
     const a = r.articles[n], it = items[i];
     a.url = it.link; a.srcTitle = it.title; a.section = it.sec; a.want = it.want; a.hot = it.hot || '';
     const o = it.og?.url ? it.og : await og(a.url);
-    a.img = o.img || it.img || null; a.site = o.site || host(a.url); a.link = o.url || a.url; a.reporter = cleanBy(it.by) || cleanBy(o.author) || ''; a.verified = true;
+    a.img = [o.img, it.img].find(u => u && !/logo|favicon|default|noimage|no_image|blank|placeholder/i.test(u)) || null; a.site = srcName(it, o, a.url); if (it.unfit) a.unfit = true; else delete a.unfit; a.link = o.url || a.url; a.reporter = cleanBy(it.by) || cleanBy(o.author) || ''; a.verified = true;
     d.articles[i] = a;
   }));
   d.via = 'RSS';
