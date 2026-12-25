@@ -119,6 +119,14 @@ const TOPIC = {
   교육: /학교|학생|교육|교사|교원|수능|입시|학급|돌봄|늘봄|초등|중학|고교|방학|급식|교과서|학습|학원|사교육|어린이집|유치원|문해력|대학/,
   인공지능: /인공지능|(?<![A-Za-z])AI(?![A-Za-z])|챗GPT|ChatGPT|생성형|로봇|딥러닝|머신러닝|알고리즘|자율주행|LLM|오픈AI|딥시크|제미나이|클로드/,
 };
+// 어린이 신문 기사를 분야별로 나누는 키워드(어린이 신문 RSS에는 분야 구분이 없을 때 씁니다)
+const KW = {
+  과학: /과학|우주|로켓|탐사|연구|실험|발견|공룡|화석|천문|위성|바이러스|뇌|유전자|물리|화학|생물|발명|기술|동물|식물/,
+  경제: /경제|돈|물가|금리|저축|예금|투자|주식|환율|무역|수출|소비|용돈|은행|세금|가격|시장|기업|장사|가게/,
+  사회: /안전|복지|인구|교통|도시|마을|법|규칙|지역|이웃|봉사|인권|다문화|노인|장애|가족|직업/,
+  스포츠: /스포츠|경기|선수|올림픽|월드컵|축구|야구|농구|배구|대회|우승|금메달|리그|체육|운동/,
+  문화: /문화|예술|전시|박물관|공연|영화|음악|책|도서|전통|축제|미술|웹툰|한글|유산|동화|놀이/,
+};
 const HINT = {
   환경: '기후·재활용·생태·에너지 소식. 학생이 할 수 있는 실천을 생각해 보기에 넣으세요.',
   교육: '학교·학습·교육 제도 소식. 무엇이 바뀌는지, 학생에게 어떤 의미인지를 쉽게 쓰세요.',
@@ -157,7 +165,10 @@ export default async (req) => {
   await stage('함수 시작');
 
   const recent = await sql`SELECT data FROM issues WHERE date >= to_char(${date}::date - 30, 'YYYY-MM-DD') AND jsonb_typeof(data->'articles') IS NOT NULL`;
-  const seen = new Set(recent.flatMap(r => r.data.articles.map(a => a?.link || a?.url)));
+  const pastArts = recent.flatMap(r => r.data.articles).filter(Boolean);
+  const seen = new Set(pastArts.map(a => norm(a.link || a.url)));
+  const seenTitles = pastArts.flatMap(a => [a.srcTitle, a.title]).filter(Boolean); // 원래 기사 제목 + 아이들용 제목
+  const isRepeat = i => seen.has(norm(i.link)) || seenTitles.some(t => similar(i.title, t));
   const usedIdioms = [...new Set(recent.flatMap(r => [...(r.data.idioms || []), r.data.idiom].map(x => x?.word)).filter(Boolean))].join(', ');
   const usedHangul = [...new Set(recent.flatMap(r => (r.data.extra?.hangul || []).map(x => x?.word)).filter(Boolean))].join(', ');
   const bookRows = await sql`SELECT data->'book'->>'title' AS t FROM issues WHERE date >= to_char(${date}::date - 365, 'YYYY-MM-DD') AND data->'book' IS NOT NULL`;
@@ -179,12 +190,19 @@ export default async (req) => {
     const general = () => cache.__g ||= Promise.all(['과학', '문화', '사회', '경제', '스포츠', '국제', '종합', '어린이'].map(raw)).then(r => dedupe(r.flat()));
     const hits = (re, i) => re.test(i.title) || ((i.summary.match(new RegExp(re.source, 'g')) || []).length >= 2);
     // 환경·교육·인공지능: 전용 RSS + 모든 신문 기사 중 키워드에 맞는 기사 / 나머지 섹션: 이 3가지 주제는 뺍니다
+    // 어린이 신문 기사: 그 분야 전용 주소 + 분야 구분 없는 어린이 신문 기사 중 키워드가 맞는 것
+    const kidsPool = async sec => {
+      const re = TOPIC[sec] || KW[sec];
+      const mixed = (await raw('어린이')).filter(i => hits(re, i));
+      return dedupe([...(await raw('어린이' + sec)), ...mixed]).filter(i => TOPIC[sec] || !Object.values(TOPIC).some(t => t.test(i.title)));
+    };
     const pool = async sec => TOPIC[sec] ? dedupe([...(await raw(sec)), ...(await general()).filter(i => hits(TOPIC[sec], i))]) : (await raw(sec)).filter(i => !Object.values(TOPIC).some(re => re.test(i.title)));
-    const pick = async sec => {
-      const all = await pool(sec);
-      const ok = all.filter(i => !seen.has(i.link) && !BAD.test(i.title));
+    const pick = async (sec, tier = 'adult') => {
+      const all = await (tier === 'kids' ? kidsPool(sec) : pool(sec));
+      const ok = all.filter(i => !isRepeat(i) && !BAD.test(i.title));
       let c = ok.filter(i => i.time >= d0 - DAY && i.time < d0);          // 1순위: 어제 기사
       if (!c.length) c = ok.filter(i => i.time >= d0 - 2 * DAY);          // 2순위: 최근 이틀
+      if (!c.length && tier === 'kids') c = ok.filter(i => i.time >= d0 - 7 * DAY); // 어린이 신문은 매일 나오지 않아 1주일까지 봐요
       if (!c.length) c = ok;
       if (!c.length) return null;
       const score = i => {
@@ -195,16 +213,16 @@ export default async (req) => {
       const sc = c.map(i => ({ i, ...score(i) })).sort((x, y) => y.v - x.v || y.i.time - x.i.time);
       const top = sc.filter(x => x.v === sc[0].v).slice(0, 3); // 점수가 같으면 최신순 상위 3개 중 무작위 → 여러 사이트가 섞이도록
       const w = top[Math.floor(Math.random() * top.length)];
-      return { ...w.i, hot: w.hot };
+      return { ...w.i, hot: w.hot || (tier === 'kids' ? '🧒 어린이 신문 기사' : ''), kids: tier === 'kids' };
     };
     const alt = { 과학: '문화', 문화: '과학', 사회: '경제', 경제: '사회', 국제: '사회', 환경: '과학', 교육: '사회', 인공지능: '과학' };
     // 제목만 있는 기사(속보·긴급 등)는 학생이 원문을 눌러도 알 수 있는 내용이 없으므로 뺍니다.
     const distinct = (t, title) => String(t || '').replace(title, ' ').replace(/[\s\[\]()·,.…"'‘’“”-]+/g, ' ').trim().length;
-    const usable = async (sec, label) => {
+    const usable = async (sec, label, tier) => {
       for (let n = 0; n < 8; n++) {
-        const it = await pick(sec);
+        const it = await pick(sec, tier);
         if (!it) return null;
-        seen.add(it.link);
+        seen.add(norm(it.link)); seenTitles.push(it.title);
         const o = await og(it.link);
         const reachable = !!o.url, body = o.text || '', own = distinct(it.summary, it.title), desc = distinct(o.desc, it.title);
         const real = body.length >= 300 || own >= 150 || desc >= 150 || (!reachable && own >= 100);
@@ -218,7 +236,11 @@ export default async (req) => {
     for (const i of slots) {
       const a0 = prev?.articles?.[i];
       const sec = v2 ? SL2[i] : (a0?.want || (SL.includes(a0?.section) ? a0.section : SLV[i])); // 4쪽 신문은 칸마다 섹션이 정해져 있고, 예전 3쪽 신문만 원래 섹션을 이어 받아요
-      items[i] = await usable(sec, sec) || (alt[sec] && await usable(alt[sec], alt[sec])) || await usable('어린이', sec);
+      // 우선순위: ①어린이 신문(그 분야) → ②일간지(그 분야) → ③비슷한 분야의 어린이 신문 → ④일간지 → ⑤분야 상관없이 어린이 신문 기사
+      const A = alt[sec];
+      items[i] = await usable(sec, sec, 'kids') || await usable(sec, sec, 'adult')
+        || (A && (await usable(A, A, 'kids') || await usable(A, A, 'adult')))
+        || await usable('어린이', sec, 'kidsAny');
       if (!items[i]) throw new Error(`${sec} 기사로 쓸 새 RSS 기사를 찾지 못했어요. RSS_FEEDS 주소를 확인하세요`);
       items[i].want = sec;
     }
@@ -278,7 +300,7 @@ export default async (req) => {
   for (const k of ['error', 'stage', 'redoError']) delete d[k];
   await Promise.all(slots.map(async (i, n) => {
     const a = r.articles[n], it = items[i];
-    a.url = it.link; a.section = it.sec; a.want = it.want; a.hot = it.hot || '';
+    a.url = it.link; a.srcTitle = it.title; a.section = it.sec; a.want = it.want; a.hot = it.hot || '';
     const o = it.og?.url ? it.og : await og(a.url);
     a.img = o.img || it.img || null; a.site = o.site || host(a.url); a.link = o.url || a.url; a.reporter = cleanBy(it.by) || cleanBy(o.author) || ''; a.verified = true;
     d.articles[i] = a;
